@@ -1,0 +1,19 @@
+version = 1
+revision = 2
+requires-python = ">=3.10"
+
+[[package]]
+name = "schematic-txt"
+version = "0.3.0"
+source = { git = "https://github.com/FelixLttks/schematic.txt?tag=v0.3.0#7781850ff4c3e745f33e60b2a1b00737d339bac6" }
+
+[[package]]
+name = "yubikey-toucher-schematic"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "schematic-txt" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "schematic-txt", git = "https://github.com/FelixLttks/schematic.txt?tag=v0.3.0" }]

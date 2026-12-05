@@ -1,0 +1,12 @@
+[project]
+name = "yubikey-toucher-schematic"
+version = "0.1.0"
+description = "Local schematic rendering tools for yubikey-toucher"
+requires-python = ">=3.10"
+dependencies = ["schematic-txt"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+schematic-txt = { git = "https://github.com/FelixLttks/schematic.txt", tag = "v0.3.0" }

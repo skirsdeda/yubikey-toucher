@@ -1,0 +1,47 @@
+# YubiKey Toucher wiring
+# The Keyestudio board is USB-powered. All grounds are common.
+# Only TB6612FNG channel A is used; channel B outputs are left unconnected.
+# The firmware uses 20 kHz PWM at 60% duty while driving the 3 V motor from 5 V.
+
+part PhototransistorIcon:
+  image: parts/phototransistor.svg
+  size: 6x6
+  rotatable: false
+  pins:
+    C: 3, 0, top
+    E: 3, 6, bottom
+
+part MotorIcon:
+  image: parts/motor.svg
+  size: 6x6
+  rotatable: false
+  pins:
+    1(+): 0, 2, left
+    2(-): 0, 3, left
+
+MCU: Keyestudio KS5016 ESP32 PLUS
+  left: 5V, 3V3, GND, GPIO34(ADC1_CH6)
+  right: GPIO27, GPIO26, GPIO25, GPIO14
+
+DRIVER: TB6612FNG module
+  # Side B
+  left: PWMA, AIN2, AIN1, STBY, BIN1, BIN2, PWMB, GND
+  # Side A; AO/BO denote the channel A/B output pins.
+  right: VM, VCC, GND, AO1, AO2, BO2, BO1, GND
+
+Q1: PhototransistorIcon
+R1: resistor 1M
+M1: MotorIcon
+
+MCU.5V -> DRIVER.VM : 5V
+MCU.3V3 -> DRIVER.VCC, Q1.C : 3V3
+MCU.GND -> DRIVER.GND, DRIVER.BIN1, DRIVER.BIN2, DRIVER.PWMB, R1.2 : GND
+
+MCU.GPIO34 -> Q1.E, R1.1 : PHOTO_ADC
+MCU.GPIO25 -> DRIVER.AIN1 : MOTOR_AIN1
+MCU.GPIO26 -> DRIVER.AIN2 : MOTOR_AIN2
+MCU.GPIO27 -> DRIVER.PWMA : MOTOR_PWM
+MCU.GPIO14 -> DRIVER.STBY : MOTOR_STBY
+
+DRIVER.AO1 -> M1.1 : MOTOR_PLUS
+DRIVER.AO2 -> M1.2 : MOTOR_MINUS
