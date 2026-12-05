@@ -2,6 +2,8 @@
 # The Keyestudio board is USB-powered. All grounds are common.
 # Only TB6612FNG channel A is used; channel B outputs are left unconnected.
 # The firmware uses 20 kHz PWM at 60% duty while driving the 3 V motor from 5 V.
+# Auto-range starts at 1M. Exactly one ladder GPIO is output low; the others are inputs.
+# D9 lights immediately when any ADC sample is outside the 1 V to 2 V window.
 
 part PhototransistorIcon:
   image: parts/phototransistor.svg
@@ -20,8 +22,8 @@ part MotorIcon:
     2(-): 0, 3, left
 
 MCU: Keyestudio KS5016 ESP32 PLUS
-  left: 5V, 3V3, GND, GPIO34(ADC1_CH6)
-  right: GPIO27, GPIO26, GPIO25, GPIO14
+  left: 5V, 3V3, GND, GPIO34(ADC1_CH6), GPIO32, GPIO33, GPIO18, GPIO19
+  right: GPIO27, GPIO26, GPIO25, GPIO14, GPIO23
 
 DRIVER: TB6612FNG module
   # Side B
@@ -30,14 +32,35 @@ DRIVER: TB6612FNG module
   right: VM, VCC, GND, AO1, AO2, BO2, BO1, GND
 
 Q1: PhototransistorIcon
-R1: resistor 1M
+R1: resistor 22k
+  rotatable: false
+  pins: 1, 2
+R2: resistor 47k
+  rotatable: false
+  pins: 1, 2
+R3: resistor 100k
+  rotatable: false
+  pins: 1, 2
+R4: resistor 1M
+  rotatable: false
+  pins: 1, 2
+R9: resistor 2.2k
+D9: led red limit
 M1: MotorIcon
 
 MCU.5V -> DRIVER.VM : 5V
 MCU.3V3 -> DRIVER.VCC, Q1.C : 3V3
-MCU.GND -> DRIVER.GND, DRIVER.BIN1, DRIVER.BIN2, DRIVER.PWMB, R1.2 : GND
+MCU.GND -> DRIVER.GND, DRIVER.BIN1, DRIVER.BIN2, DRIVER.PWMB, D9.K : GND
 
-MCU.GPIO34 -> Q1.E, R1.1 : PHOTO_ADC
+MCU.GPIO34 -> Q1.E, R1.1, R2.1, R3.1, R4.1 : PHOTO_ADC
+MCU.GPIO32 -> R1.2 : RANGE_22K
+MCU.GPIO33 -> R2.2 : RANGE_47K
+MCU.GPIO18 -> R3.2 : RANGE_100K
+MCU.GPIO19 -> R4.2 : RANGE_1M
+
+MCU.GPIO23 -> R9.1 : LIMIT_LED
+R9.2 -> D9.A : LIMIT_LED_A
+
 MCU.GPIO25 -> DRIVER.AIN1 : MOTOR_AIN1
 MCU.GPIO26 -> DRIVER.AIN2 : MOTOR_AIN2
 MCU.GPIO27 -> DRIVER.PWMA : MOTOR_PWM

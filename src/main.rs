@@ -12,7 +12,7 @@ use esp_backtrace as _;
 use esp_hal::{
     analog::adc::{Adc, AdcConfig, Attenuation},
     clock::CpuClock,
-    gpio::{DriveMode, Level, Output, OutputConfig},
+    gpio::{DriveMode, Flex, Level, Output, OutputConfig},
     ledc::{
         LSGlobalClkSource, Ledc, LowSpeed,
         channel::{self, ChannelIFace},
@@ -25,9 +25,11 @@ use log::{debug, info, warn};
 
 mod detector;
 mod motor;
+mod range;
 
 use detector::{BlinkDetector, MAX_BLINK_INTERVAL_MS, MIN_BLINK_INTERVAL_MS};
 use motor::MotorArm;
+use range::SignalRanger;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -38,6 +40,11 @@ static KEEP_ESP_APP_DESC: &esp_bootloader_esp_idf::EspAppDesc = &ESP_APP_DESC;
 pub mod config {
     // Pinout (classic ESP32):
     //   Phototransistor -> GPIO34 (ADC1_CH6, input-only)
+    //   22k ladder      -> GPIO32
+    //   47k ladder      -> GPIO33
+    //   100k ladder     -> GPIO18
+    //   1M ladder       -> GPIO19
+    //   Limit LED       -> GPIO23, active high
     //   TB6612FNG AIN1  -> GPIO25
     //   TB6612FNG AIN2  -> GPIO26
     //   TB6612FNG PWMA  -> GPIO27
@@ -48,12 +55,18 @@ pub mod config {
     pub const ADC_FULL_SCALE_MV: u32 = 3300;
     pub const ADC_MAX_RAW: u32 = 4095;
     pub const ADC_LOG_INTERVAL_MS: u64 = 500;
+    pub const SIGNAL_AVERAGE_WINDOW_MS: u64 = 1_000;
+    pub const SIGNAL_AVERAGE_SAMPLES: usize =
+        (SIGNAL_AVERAGE_WINDOW_MS / ADC_SAMPLE_INTERVAL_MS) as usize;
+    pub const SIGNAL_LOW_THRESHOLD_MV: i32 = 1_000;
+    pub const SIGNAL_HIGH_THRESHOLD_MV: i32 = 2_000;
 
     // YubiKey blink detection
-    pub const EDGE_THRESHOLD_MV: i32 = 500;
+    pub const EDGE_THRESHOLD_MV: i32 = 100;
     pub const EDGE_MAX_TRANSITION_MS: u64 = 50;
-    pub const BLINK_EDGE_INTERVAL_MS: u64 = 350;
+    pub const BLINK_EDGE_INTERVAL_MS: u64 = 380;
     pub const BLINK_TIMING_TOLERANCE_PERCENT: u64 = 5;
+    pub const BLINK_EDGE_DELTA_TOLERANCE_PERCENT: i32 = 20;
 
     // Motor & TB6612FNG PWM (60% of 5V rail ~= 3V effective for 3VDC motor)
     pub const MOTOR_PWM_FREQ_KHZ: u32 = 20;
@@ -83,6 +96,15 @@ async fn main(_spawner: Spawner) -> ! {
     let mut adc1_config = AdcConfig::new();
     let mut photo_pin = adc1_config.enable_pin(peripherals.GPIO34, Attenuation::_11dB);
     let mut adc1 = Adc::new(peripherals.ADC1, adc1_config);
+
+    let mut ranger = SignalRanger::new([
+        Flex::new(peripherals.GPIO32),
+        Flex::new(peripherals.GPIO33),
+        Flex::new(peripherals.GPIO18),
+        Flex::new(peripherals.GPIO19),
+    ]);
+
+    let mut limit_led = Output::new(peripherals.GPIO23, Level::Low, OutputConfig::default());
 
     // TB6612FNG motor driver on GPIO25 (AIN1), GPIO26 (AIN2), GPIO27 (PWMA), GPIO14 (STBY)
     let ain1 = Output::new(peripherals.GPIO25, Level::Low, OutputConfig::default());
@@ -114,14 +136,22 @@ async fn main(_spawner: Spawner) -> ! {
     let mut detector = BlinkDetector::new();
 
     info!(
-        "Config: sample={} ms, edge>={} mV within {} ms, blink={}..={} ms ({} ms +/- {}%)",
+        "Auto-range: {} ms average, target={}..={} mV, default={}",
+        config::SIGNAL_AVERAGE_WINDOW_MS,
+        config::SIGNAL_LOW_THRESHOLD_MV,
+        config::SIGNAL_HIGH_THRESHOLD_MV,
+        ranger.current_label()
+    );
+    info!(
+        "Config: sample={} ms, edge>{} mV within {} ms, blink={}..={} ms ({} ms +/- {}%), edge delta +/- {}%",
         config::ADC_SAMPLE_INTERVAL_MS,
         config::EDGE_THRESHOLD_MV,
         config::EDGE_MAX_TRANSITION_MS,
         MIN_BLINK_INTERVAL_MS,
         MAX_BLINK_INTERVAL_MS,
         config::BLINK_EDGE_INTERVAL_MS,
-        config::BLINK_TIMING_TOLERANCE_PERCENT
+        config::BLINK_TIMING_TOLERANCE_PERCENT,
+        config::BLINK_EDGE_DELTA_TOLERANCE_PERCENT
     );
     info!(
         "Motor config: {} kHz @ {}% duty, down={} ms, hold={} ms, up={} ms",
@@ -147,17 +177,34 @@ async fn main(_spawner: Spawner) -> ! {
         };
 
         let mv = raw_to_mv(raw);
+        if !(config::SIGNAL_LOW_THRESHOLD_MV..=config::SIGNAL_HIGH_THRESHOLD_MV).contains(&mv) {
+            limit_led.set_high();
+        } else {
+            limit_led.set_low();
+        }
+
         let now = Instant::now();
         let now_ms = now.as_millis();
 
         if now.duration_since(last_status_log) >= Duration::from_millis(config::ADC_LOG_INTERVAL_MS)
         {
-            debug!("Phototransistor: raw={}, {} mV", raw, mv);
+            debug!(
+                "Phototransistor: raw={}, {} mV, range={}",
+                raw,
+                mv,
+                ranger.current_label()
+            );
             last_status_log = now;
+        }
+
+        if ranger.update(mv) {
+            detector.reset();
+            continue;
         }
 
         if detector.update(now_ms, mv) {
             arm.trigger_touch().await;
+            ranger.reset_average();
             last_status_log = Instant::now();
         }
     }

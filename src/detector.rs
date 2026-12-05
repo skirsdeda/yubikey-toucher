@@ -36,6 +36,7 @@ enum State {
     WaitingSecondEdge {
         first_edge: Edge,
         first_edge_ms: u64,
+        first_edge_delta_mv: i32,
     },
 }
 
@@ -64,6 +65,7 @@ impl BlinkDetector {
         if let State::WaitingSecondEdge {
             first_edge,
             first_edge_ms,
+            ..
         } = self.state
         {
             let elapsed = now_ms.saturating_sub(first_edge_ms);
@@ -82,70 +84,91 @@ impl BlinkDetector {
         let rise_mv = mv - min_mv;
         let fall_mv = max_mv - mv;
 
-        let detected_edge = if rise_mv >= config::EDGE_THRESHOLD_MV && rise_mv >= fall_mv {
-            Some(Edge::Rising)
-        } else if fall_mv >= config::EDGE_THRESHOLD_MV {
-            Some(Edge::Falling)
+        let detected_edge = if rise_mv > config::EDGE_THRESHOLD_MV && rise_mv >= fall_mv {
+            Some((Edge::Rising, rise_mv))
+        } else if fall_mv > config::EDGE_THRESHOLD_MV {
+            Some((Edge::Falling, fall_mv))
         } else {
             None
         };
 
-        let Some(edge) = detected_edge else {
+        let Some((edge, edge_delta_mv)) = detected_edge else {
             return false;
         };
 
         match self.state {
             State::Idle => {
                 debug!(
-                    "First edge detected: {:?} at {} ms (mv={}, rise={} mV, fall={} mV)",
-                    edge, now_ms, mv, rise_mv, fall_mv
+                    "First edge detected: {:?} at {} ms (mv={}, delta={} mV, rise={} mV, fall={} mV)",
+                    edge, now_ms, mv, edge_delta_mv, rise_mv, fall_mv
                 );
                 self.keep_only_sample(Sample { ts_ms: now_ms, mv });
                 self.state = State::WaitingSecondEdge {
                     first_edge: edge,
                     first_edge_ms: now_ms,
+                    first_edge_delta_mv: edge_delta_mv,
                 };
                 false
             }
             State::WaitingSecondEdge {
                 first_edge,
                 first_edge_ms,
+                first_edge_delta_mv,
             } => {
                 let elapsed = now_ms.saturating_sub(first_edge_ms);
 
                 if edge == first_edge {
-                    // Ignore additional samples from the same transition slope.
-                    if elapsed > config::EDGE_MAX_TRANSITION_MS {
-                        debug!(
-                            "New same-direction {:?} edge at {} ms (prev {} ms ago); restarting window",
-                            edge, now_ms, elapsed
-                        );
-                        self.keep_only_sample(Sample { ts_ms: now_ms, mv });
+                    if elapsed <= config::EDGE_MAX_TRANSITION_MS {
                         self.state = State::WaitingSecondEdge {
-                            first_edge: edge,
-                            first_edge_ms: now_ms,
+                            first_edge,
+                            first_edge_ms,
+                            first_edge_delta_mv: first_edge_delta_mv.max(edge_delta_mv),
                         };
                     }
                     return false;
                 }
 
-                if edge == first_edge.opposite() && elapsed >= MIN_BLINK_INTERVAL_MS {
+                let delta_tolerance_mv =
+                    (first_edge_delta_mv * config::BLINK_EDGE_DELTA_TOLERANCE_PERCENT + 99) / 100;
+                let delta_matches =
+                    (edge_delta_mv - first_edge_delta_mv).abs() <= delta_tolerance_mv;
+
+                if edge == first_edge.opposite()
+                    && elapsed >= MIN_BLINK_INTERVAL_MS
+                    && delta_matches
+                {
                     info!(
-                        "YubiKey blink detected! {:?} -> {:?} after {} ms (expected {}..={} ms, mv={})",
-                        first_edge, edge, elapsed, MIN_BLINK_INTERVAL_MS, MAX_BLINK_INTERVAL_MS, mv
+                        "YubiKey blink detected! {:?} -> {:?} after {} ms (expected {}..={} ms, deltas {} and {} mV)",
+                        first_edge,
+                        edge,
+                        elapsed,
+                        MIN_BLINK_INTERVAL_MS,
+                        MAX_BLINK_INTERVAL_MS,
+                        first_edge_delta_mv,
+                        edge_delta_mv
                     );
                     self.reset();
                     return true;
                 }
 
-                debug!(
-                    "Opposite {:?} edge arrived too early ({} ms < {} ms min); restarting window from this edge",
-                    edge, elapsed, MIN_BLINK_INTERVAL_MS
-                );
+                if elapsed < MIN_BLINK_INTERVAL_MS {
+                    debug!(
+                        "Opposite {:?} edge arrived too early ({} ms < {} ms min); restarting window from this edge",
+                        edge, elapsed, MIN_BLINK_INTERVAL_MS
+                    );
+                } else if edge_delta_mv > first_edge_delta_mv + delta_tolerance_mv {
+                    debug!(
+                        "Opposite {:?} edge delta {} mV exceeds first edge {} mV + {} mV tolerance; restarting window",
+                        edge, edge_delta_mv, first_edge_delta_mv, delta_tolerance_mv
+                    );
+                } else {
+                    return false;
+                }
                 self.keep_only_sample(Sample { ts_ms: now_ms, mv });
                 self.state = State::WaitingSecondEdge {
                     first_edge: edge,
                     first_edge_ms: now_ms,
+                    first_edge_delta_mv: edge_delta_mv,
                 };
                 false
             }
