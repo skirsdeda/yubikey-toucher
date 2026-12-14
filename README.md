@@ -1,42 +1,81 @@
 # YubiKey Toucher
 
-A small ESP32 device that watches a YubiKey's user-presence LED and operates a motorized touch arm when the LED blinks. The firmware runs on a Keyestudio KS5016 ESP32 PLUS board and uses a TB6612FNG H-bridge to drive a 3 V geared motor.
+A small ESP32 device that watches a YubiKey's user-presence LED and operates a motorized touch arm when the LED blinks. It uses a Keyestudio KS5016 ESP32 PLUS board and both channels of a TB6612FNG H-bridge:
 
-The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and the motor is driven with 20 kHz PWM at 60% duty while moving.
+- **Motor A / main axis:** moves the robotic arm up and down.
+- **Motor B / grip:** grips or releases the grounded sausage that substitutes for a finger touching the YubiKey.
+
+The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below; the current firmware still only implements the original single-motor touch sequence.
 
 ## Schematic
 
 ![YubiKey Toucher wiring schematic](schematic.svg)
 
-The ESP32 board is USB-powered. Its 5 V output powers the motor stage, while 3.3 V powers the TB6612FNG logic and the phototransistor circuit. Only one of the module's redundant GND pins needs an external ground connection.
+The ESP32 board is USB-powered. Its 5 V output powers the motor stage, while 3.3 V powers the TB6612FNG logic, phototransistor circuit, OLED, and button pull-ups. All grounds are common, including the grounded sausage contact. Only one of the driver's redundant GND pins needs an external ground connection.
 
-The drawing preserves the module's physical pin order. Side A is `VM, VCC, GND, AO1, AO2, BO2, BO1, GND`; Side B is `PWMA, AIN2, AIN1, STBY, BIN1, BIN2, PWMB, GND`.
+The drawing preserves the driver's physical pin order. Side A is `VM, VCC, GND, AO1, AO2, BO2, BO1, GND`; Side B is `PWMA, AIN2, AIN1, STBY, BIN1, BIN2, PWMB, GND`.
 
-| ESP32 / driver signal | Connection                                           | Purpose                                    |
-| --------------------- | ---------------------------------------------------- | ------------------------------------------ |
-| 5V                    | TB6612FNG VM                                         | Motor supply                               |
-| 3V3                   | TB6612FNG VCC and Q1 collector                       | Logic and sensor supply                    |
-| GND                   | One TB6612FNG GND, red LED cathode, BIN1, BIN2, PWMB | Common ground and safe unused-input levels |
-| GPIO34 / ADC1_CH6     | Q1 emitter and R1-R4 high sides                      | Phototransistor measurement                |
-| GPIO32                | R1 (22 kΩ) low side                                  | 22 kΩ range select                         |
-| GPIO33                | R2 (47 kΩ) low side                                  | 47 kΩ range select                         |
-| GPIO18                | R3 (100 kΩ) low side                                 | 100 kΩ range select                        |
-| GPIO19                | R4 (1 MΩ) low side                                   | 1 MΩ range select                          |
-| GPIO23                | Red limit LED D9 through R9                          | Immediate out-of-range indication          |
-| GPIO25                | AIN1                                                 | Motor direction input 1                    |
-| GPIO26                | AIN2                                                 | Motor direction input 2                    |
-| GPIO27                | PWMA                                                 | Motor speed/PWM                            |
-| GPIO14                | STBY                                                 | Motor-driver enable                        |
-| AO1                   | Motor pin 1 (+)                                      | Channel A output                           |
-| AO2                   | Motor pin 2 (−)                                      | Channel A output                           |
+### Pin assignments
+
+| ESP32 / driver signal | Connection                                 | Purpose                                     |
+| --------------------- | ------------------------------------------ | ------------------------------------------- |
+| 5V                    | TB6612FNG VM                               | Motor supply                                |
+| 3V3                   | Driver VCC, Q1 collector, OLED VCC, R5-R8  | Logic, sensor, display, and button pull-ups |
+| GND                   | Driver, OLED, D9, buttons, sausage contact | Common ground                               |
+| GPIO34 / ADC1_CH6     | Q1 emitter and R1-R4 high sides            | Phototransistor measurement                 |
+| GPIO32                | R1 (22 kΩ) low side                        | 22 kΩ range select                          |
+| GPIO33                | R2 (47 kΩ) low side                        | 47 kΩ range select                          |
+| GPIO18                | R3 (100 kΩ) low side                       | 100 kΩ range select                         |
+| GPIO19                | R4 (1 MΩ) low side                         | 1 MΩ range select                           |
+| GPIO23                | Red limit LED D9 through R9                | Immediate out-of-range indication           |
+| GPIO21 / SDA          | OLED SDA                                   | I²C data                                    |
+| GPIO22 / SCL          | OLED SCL                                   | I²C clock                                   |
+| GPIO35                | SW1 and R5                                 | Esc button, active low                      |
+| GPIO36 / SVP          | SW2 and R6                                 | Up button, active low                       |
+| GPIO39 / SVN          | SW3 and R7                                 | Down button, active low                     |
+| GPIO4                 | SW4 and R8                                 | Enter button, active low                    |
+| GPIO25                | AIN1                                       | Main-arm direction input 1                  |
+| GPIO26                | AIN2                                       | Main-arm direction input 2                  |
+| GPIO27                | PWMA                                       | Main-arm speed/PWM                          |
+| GPIO16                | BIN1                                       | Grip direction input 1                      |
+| GPIO17                | BIN2                                       | Grip direction input 2                      |
+| GPIO13                | PWMB                                       | Grip speed/PWM                              |
+| GPIO14                | STBY                                       | Shared motor-driver enable                  |
+| AO1, AO2              | M1 pins 1(+), 2(−)                         | Main-arm motor output                       |
+| BO2, BO1              | M2 pins 1(+), 2(−)                         | Grip motor output in physical pin order     |
+
+The DFRobot DFR0648 is a monochrome 128×32 I²C OLED. Power it from 3.3 V so any on-module I²C pull-ups remain at an ESP32-safe voltage; do not assume the KS5016 I²C header's `V` pin is 3.3 V. Its I²C address is typically `0x3C`, but the implementation should confirm this with a bus scan.
+
+### Buttons
+
+All four buttons are momentary and active low. Each has an external 10 kΩ pull-up to 3.3 V and connects its GPIO to ground when pressed. The external resistors are required on `GPIO35`, `GPIO36`, and `GPIO39`, which are input-only and have no internal pull-ups. R8 gives Enter the same electrical behavior even though GPIO4 has an internal pull-up.
+
+Arrange the controls physically as follows:
+
+```text
+[Esc]       [Up]       [Enter]
+           [Down]
+```
+
+Esc is on the left, Up and Down are aligned vertically in the center, and Enter is on the right.
+
+### Phototransistor and auto-ranging
 
 Q1 is an NPN phototransistor aimed at the YubiKey LED. R1-R4 form a switchable pull-down ladder: darkness produces a low ADC voltage, while light makes Q1 conduct and raises the voltage. The firmware starts with 1 MΩ grounded, then switches one resistor at a time to keep the one-second average signal between 1 V and 2 V. The selected pin is output-low and all other ladder pins are inputs. Below 1 V it selects the next higher resistance; above 2 V it selects the next lower resistance.
 
-The red limit LED turns on immediately whenever any single ADC sample is below 1 V or above 2 V.
+The red limit LED turns on immediately whenever any single ADC sample is below 1 V or above 2 V. The OLED diagnostics should show the measured voltage or raw ADC value, selected resistance, and whether the signal is inside the 1-2 V window.
 
 Blink candidates require a greater-than-100 mV transition. A blink is accepted only when the opposite edge arrives within 361-399 ms (380 ms +/- 5%) and its amplitude is within 20% of the first edge's amplitude. Range changes reset the detector so switching cannot produce a false blink.
 
-Channel B outputs BO1 and BO2 are not connected. If the arm moves in the opposite direction from the firmware's DOWN/UP labels, swap the two motor leads.
+### Motors
+
+Channel A drives the main arm axis. Channel B grips or releases the sausage; no DPDT relay is required. Each channel has independent direction and PWM control, while `STBY` is shared. The firmware should prevent simultaneous motor operation and keep both channels stopped while switching between them.
+
+If a motor moves opposite to its firmware label, swap its two output leads. The 5 V supply and driver must remain within the selected motor's stall-current limits. Only one motor runs at a time, so adding the grip motor does not add a second simultaneous motor load.
+
+## Firmware plan
+
+The planned Calibration and Operation modes, Rust-native persistent settings, and remaining implementation tasks are in [PLAN.md](PLAN.md).
 
 ## Render the schematic
 
@@ -53,9 +92,9 @@ For a live preview while editing the main wiring:
 uv run schematic serve schematic.txt
 ```
 
-The custom phototransistor and motor artwork is in `parts/`. These images are embedded in the generated SVG, so `schematic.svg` is self-contained. Commit both the source and rendered SVG after making wiring changes.
+The custom phototransistor, main-motor, and grip/sausage artwork is in `parts/`. These images are embedded in the generated SVG, so `schematic.svg` is self-contained. Commit both the source and rendered SVG after making wiring changes.
 
-## Build and run the firmware
+## Build and run the current firmware
 
 Install the Espressif Rust toolchain required by `rust-toolchain.toml` and the `espflash` runner. Connect the ESP32 board over USB, then run:
 
@@ -65,14 +104,15 @@ cargo run --release
 
 This builds for `xtensa-esp32-none-elf`, flashes the board, and opens the serial monitor using the runner configured in `.cargo/config.toml`. Logs are set to `debug` by default.
 
-After detecting the expected YubiKey blink, the arm runs down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby.
+The current firmware detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. It does not yet use the OLED, buttons, grip motor, or persisted settings.
 
 ## Project files
 
-- `src/main.rs` — pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
+- `src/main.rs` — current pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
-- `src/motor.rs` — motor touch/retract sequence
+- `src/motor.rs` — current single-motor touch/retract sequence
+- `PLAN.md` — planned UI, persistence, and firmware implementation tasks
 - `schematic.txt` — editable wiring description
 - `schematic.svg` — rendered wiring diagram
 - `parts/` — custom schematic artwork
