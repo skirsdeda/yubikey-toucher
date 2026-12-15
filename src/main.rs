@@ -10,24 +10,32 @@ use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
 use esp_hal::{
-    analog::adc::{Adc, AdcConfig, Attenuation},
+    Blocking,
+    analog::adc::{Adc, AdcConfig, AdcPin, Attenuation},
     clock::CpuClock,
-    gpio::{DriveMode, Flex, Level, Output, OutputConfig},
+    gpio::{DriveMode, Flex, Input, InputConfig, Level, Output, OutputConfig},
+    i2c::master::{Config as I2cConfig, I2c},
     ledc::{
         LSGlobalClkSource, Ledc, LowSpeed,
         channel::{self, ChannelIFace},
         timer::{self, TimerIFace},
     },
+    peripherals::{ADC1, GPIO34},
     time::Rate,
     timer::timg::TimerGroup,
 };
 use log::{debug, info, warn};
+use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
 
+mod buttons;
 mod detector;
+mod menu;
 mod motor;
 mod range;
 
+use buttons::Buttons;
 use detector::{BlinkDetector, MAX_BLINK_INTERVAL_MS, MIN_BLINK_INTERVAL_MS};
+use menu::{MenuItem, draw_menu};
 use motor::MotorArm;
 use range::SignalRanger;
 
@@ -133,7 +141,26 @@ async fn main(_spawner: Spawner) -> ! {
         .expect("Failed to configure LEDC PWM channel");
 
     let mut arm = MotorArm::new(ain1, ain2, stby, pwm_channel);
-    let mut detector = BlinkDetector::new();
+
+    let i2c = I2c::new(
+        peripherals.I2C0,
+        I2cConfig::default().with_frequency(Rate::from_khz(400)),
+    )
+    .expect("Failed to initialize I2C")
+    .with_sda(peripherals.GPIO21)
+    .with_scl(peripherals.GPIO22);
+    let interface = I2CDisplayInterface::new(i2c);
+    let mut display = Ssd1306::new(interface, DisplaySize128x32, DisplayRotation::Rotate0)
+        .into_buffered_graphics_mode();
+    display.init().expect("Failed to initialize OLED");
+
+    let input_config = InputConfig::default();
+    let mut buttons = Buttons::new(
+        Input::new(peripherals.GPIO35, input_config),
+        Input::new(peripherals.GPIO36, input_config),
+        Input::new(peripherals.GPIO39, input_config),
+        Input::new(peripherals.GPIO4, input_config),
+    );
 
     info!(
         "Auto-range: {} ms average, target={}..={} mV, default={}",
@@ -162,13 +189,71 @@ async fn main(_spawner: Spawner) -> ! {
         config::MOTOR_UP_MS
     );
 
+    let mut selected = MenuItem::Timings;
+
+    loop {
+        draw_menu(&mut display, selected).expect("Failed to draw menu");
+        display.flush().expect("Failed to update OLED");
+
+        let events = buttons.next_event().await;
+        if events.up {
+            selected = selected.previous();
+            continue;
+        }
+        if events.down {
+            selected = selected.next();
+            continue;
+        }
+        if !events.enter {
+            continue;
+        }
+
+        selected
+            .draw_view(&mut display)
+            .expect("Failed to draw view");
+        display.flush().expect("Failed to update OLED");
+
+        if selected == MenuItem::Operation {
+            operation_loop(
+                &mut adc1,
+                &mut photo_pin,
+                &mut ranger,
+                &mut limit_led,
+                &mut arm,
+                &mut buttons,
+            )
+            .await;
+            selected = MenuItem::Timings;
+        } else {
+            buttons.wait_for_exit().await;
+            selected = selected.next();
+        }
+    }
+}
+
+async fn operation_loop<'d>(
+    adc1: &mut Adc<'d, ADC1<'d>, Blocking>,
+    photo_pin: &mut AdcPin<GPIO34<'d>, ADC1<'d>>,
+    ranger: &mut SignalRanger<'_>,
+    limit_led: &mut Output<'_>,
+    arm: &mut MotorArm<'_>,
+    buttons: &mut Buttons<'_>,
+) {
+    info!("Entering Operation with static timing configuration");
+    let mut detector = BlinkDetector::new();
     let mut ticker = Ticker::every(Duration::from_millis(config::ADC_SAMPLE_INTERVAL_MS));
     let mut last_status_log = Instant::now();
 
     loop {
         ticker.next().await;
 
-        let raw = match nb::block!(adc1.read_oneshot(&mut photo_pin)) {
+        let events = buttons.update();
+        if events.escape || events.enter {
+            info!("Leaving Operation");
+            return;
+        }
+
+        let raw = match nb::block!(adc1.read_oneshot(photo_pin)) {
             Ok(val) => val,
             Err(err) => {
                 warn!("ADC read error: {:?}", err);
