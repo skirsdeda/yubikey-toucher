@@ -226,8 +226,25 @@ async fn main(_spawner: Spawner) -> ! {
             .expect("Failed to draw view");
         display.flush().expect("Failed to update OLED");
 
-        if selected == MenuItem::Grip {
-            grip_loop(&mut arm, &mut buttons).await;
+        if selected == MenuItem::HomePosition {
+            jog_loop(
+                &mut arm,
+                &mut buttons,
+                "Home position",
+                MotorArm::raise_arm,
+                MotorArm::lower_arm,
+            )
+            .await;
+            selected = MenuItem::Grip;
+        } else if selected == MenuItem::Grip {
+            jog_loop(
+                &mut arm,
+                &mut buttons,
+                "Grip",
+                MotorArm::grip,
+                MotorArm::release_grip,
+            )
+            .await;
             selected = MenuItem::Timings;
         } else if selected == MenuItem::Operation {
             operation_loop(
@@ -248,16 +265,22 @@ async fn main(_spawner: Spawner) -> ! {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum GripAction {
+enum JogAction {
     Stopped,
-    Grip,
-    Release,
+    Forward,
+    Reverse,
 }
 
-async fn grip_loop(arm: &mut MotorArm<'_>, buttons: &mut Buttons<'_>) {
-    info!("Entering Grip");
+async fn jog_loop<'d>(
+    arm: &mut MotorArm<'d>,
+    buttons: &mut Buttons<'_>,
+    view: &'static str,
+    forward: fn(&mut MotorArm<'d>),
+    reverse: fn(&mut MotorArm<'d>),
+) {
+    info!("Entering {}", view);
     let mut ticker = Ticker::every(Duration::from_millis(POLL_INTERVAL_MS));
-    let mut action = GripAction::Stopped;
+    let mut action = JogAction::Stopped;
     arm.stop();
 
     loop {
@@ -266,23 +289,23 @@ async fn grip_loop(arm: &mut MotorArm<'_>, buttons: &mut Buttons<'_>) {
         let events = buttons.update();
         if events.escape || events.enter {
             arm.stop();
-            info!("Leaving Grip; motors stopped");
+            info!("Leaving {}; motors stopped", view);
             return;
         }
 
         let next_action = match (buttons.is_up_pressed(), buttons.is_down_pressed()) {
-            (true, false) => GripAction::Grip,
-            (false, true) => GripAction::Release,
-            _ => GripAction::Stopped,
+            (true, false) => JogAction::Forward,
+            (false, true) => JogAction::Reverse,
+            _ => JogAction::Stopped,
         };
         if next_action == action {
             continue;
         }
 
         match next_action {
-            GripAction::Stopped => arm.stop(),
-            GripAction::Grip => arm.grip(),
-            GripAction::Release => arm.release_grip(),
+            JogAction::Stopped => arm.stop(),
+            JogAction::Forward => forward(arm),
+            JogAction::Reverse => reverse(arm),
         }
         action = next_action;
     }

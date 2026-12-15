@@ -86,6 +86,16 @@ impl<'d> MotorArm<'d> {
         info!("Sausage arm sequence complete; motor stopped");
     }
 
+    pub fn raise_arm(&mut self) {
+        info!("Main arm: raising");
+        self.drive_arm(true);
+    }
+
+    pub fn lower_arm(&mut self) {
+        info!("Main arm: lowering");
+        self.drive_arm(false);
+    }
+
     pub fn grip(&mut self) {
         info!("Grip motor: gripping");
         self.drive_grip(true);
@@ -105,6 +115,19 @@ impl<'d> MotorArm<'d> {
         self.bin2.set_low();
         self.stby.set_low();
         debug!("Motors: coasting in standby");
+    }
+
+    fn drive_arm(&mut self, raising: bool) {
+        self.stop();
+        self.stby.set_high();
+        if raising {
+            self.ain1.set_low();
+            self.ain2.set_high();
+        } else {
+            self.ain1.set_high();
+            self.ain2.set_low();
+        }
+        self.set_arm_duty_checked(config::MOTOR_PWM_DUTY_PERCENT);
     }
 
     fn drive_grip(&mut self, gripping: bool) {

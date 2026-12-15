@@ -104,14 +104,14 @@ cargo run --release
 
 This builds for `xtensa-esp32-none-elf`, flashes the board, and opens the serial monitor using the runner configured in `.cargo/config.toml`. Logs are set to `debug` by default.
 
-The firmware opens a menu on the OLED. In Grip, holding Up runs the grip motor and holding Down releases it; releasing either button stops the motor, and Esc or Enter returns to the menu with Timings highlighted. Operation still detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. The other views and persisted settings are not yet implemented.
+The firmware opens a menu on the OLED. Home position provides hold-to-run arm raising and lowering; Grip provides hold-to-run grip and release control. Releasing either direction button stops the motor. Esc or Enter stops the motors and returns to the next calibration view. Operation still detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. The other views and persisted settings are not yet implemented.
 
 ## Project files
 
 - `src/main.rs` — current pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
-- `src/motor.rs` — main-arm touch/retract sequence and grip/release motor control
+- `src/motor.rs` — main-arm jogging and touch/retract sequence, plus grip/release motor control
 - `PLAN.md` — planned UI, persistence, and firmware implementation tasks
 - `schematic.txt` — editable wiring description
 - `schematic.svg` — rendered wiring diagram
