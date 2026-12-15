@@ -33,7 +33,7 @@ mod menu;
 mod motor;
 mod range;
 
-use buttons::Buttons;
+use buttons::{Buttons, POLL_INTERVAL_MS};
 use detector::{BlinkDetector, MAX_BLINK_INTERVAL_MS, MIN_BLINK_INTERVAL_MS};
 use menu::{MenuItem, draw_menu};
 use motor::MotorArm;
@@ -56,6 +56,9 @@ pub mod config {
     //   TB6612FNG AIN1  -> GPIO25
     //   TB6612FNG AIN2  -> GPIO26
     //   TB6612FNG PWMA  -> GPIO27
+    //   TB6612FNG BIN1  -> GPIO16
+    //   TB6612FNG BIN2  -> GPIO17
+    //   TB6612FNG PWMB  -> GPIO13
     //   TB6612FNG STBY  -> GPIO14
 
     // ADC & sampling
@@ -114,9 +117,10 @@ async fn main(_spawner: Spawner) -> ! {
 
     let mut limit_led = Output::new(peripherals.GPIO23, Level::Low, OutputConfig::default());
 
-    // TB6612FNG motor driver on GPIO25 (AIN1), GPIO26 (AIN2), GPIO27 (PWMA), GPIO14 (STBY)
     let ain1 = Output::new(peripherals.GPIO25, Level::Low, OutputConfig::default());
     let ain2 = Output::new(peripherals.GPIO26, Level::Low, OutputConfig::default());
+    let bin1 = Output::new(peripherals.GPIO16, Level::Low, OutputConfig::default());
+    let bin2 = Output::new(peripherals.GPIO17, Level::Low, OutputConfig::default());
     let stby = Output::new(peripherals.GPIO14, Level::Low, OutputConfig::default());
 
     let mut ledc = Ledc::new(peripherals.LEDC);
@@ -131,16 +135,25 @@ async fn main(_spawner: Spawner) -> ! {
         })
         .expect("Failed to configure LEDC timer");
 
-    let mut pwm_channel = ledc.channel(channel::Number::Channel0, peripherals.GPIO27);
-    pwm_channel
+    let mut arm_pwm = ledc.channel(channel::Number::Channel0, peripherals.GPIO27);
+    arm_pwm
         .configure(channel::config::Config {
             timer: &lstimer0,
             duty_pct: 0,
             drive_mode: DriveMode::PushPull,
         })
-        .expect("Failed to configure LEDC PWM channel");
+        .expect("Failed to configure arm LEDC PWM channel");
 
-    let mut arm = MotorArm::new(ain1, ain2, stby, pwm_channel);
+    let mut grip_pwm = ledc.channel(channel::Number::Channel1, peripherals.GPIO13);
+    grip_pwm
+        .configure(channel::config::Config {
+            timer: &lstimer0,
+            duty_pct: 0,
+            drive_mode: DriveMode::PushPull,
+        })
+        .expect("Failed to configure grip LEDC PWM channel");
+
+    let mut arm = MotorArm::new(ain1, ain2, bin1, bin2, stby, arm_pwm, grip_pwm);
 
     let i2c = I2c::new(
         peripherals.I2C0,
@@ -213,7 +226,10 @@ async fn main(_spawner: Spawner) -> ! {
             .expect("Failed to draw view");
         display.flush().expect("Failed to update OLED");
 
-        if selected == MenuItem::Operation {
+        if selected == MenuItem::Grip {
+            grip_loop(&mut arm, &mut buttons).await;
+            selected = MenuItem::Timings;
+        } else if selected == MenuItem::Operation {
             operation_loop(
                 &mut adc1,
                 &mut photo_pin,
@@ -228,6 +244,47 @@ async fn main(_spawner: Spawner) -> ! {
             buttons.wait_for_exit().await;
             selected = selected.next();
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GripAction {
+    Stopped,
+    Grip,
+    Release,
+}
+
+async fn grip_loop(arm: &mut MotorArm<'_>, buttons: &mut Buttons<'_>) {
+    info!("Entering Grip");
+    let mut ticker = Ticker::every(Duration::from_millis(POLL_INTERVAL_MS));
+    let mut action = GripAction::Stopped;
+    arm.stop();
+
+    loop {
+        ticker.next().await;
+
+        let events = buttons.update();
+        if events.escape || events.enter {
+            arm.stop();
+            info!("Leaving Grip; motors stopped");
+            return;
+        }
+
+        let next_action = match (buttons.is_up_pressed(), buttons.is_down_pressed()) {
+            (true, false) => GripAction::Grip,
+            (false, true) => GripAction::Release,
+            _ => GripAction::Stopped,
+        };
+        if next_action == action {
+            continue;
+        }
+
+        match next_action {
+            GripAction::Stopped => arm.stop(),
+            GripAction::Grip => arm.grip(),
+            GripAction::Release => arm.release_grip(),
+        }
+        action = next_action;
     }
 }
 

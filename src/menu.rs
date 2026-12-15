@@ -57,6 +57,7 @@ impl MenuItem {
         D: DrawTarget<Color = BinaryColor>,
     {
         let draw: fn(&mut D, Self) -> Result<(), D::Error> = match self {
+            Self::Grip => draw_grip,
             Self::Operation => draw_operation,
             _ => draw_placeholder,
         };
@@ -86,6 +87,18 @@ where
     draw_line(display, 0, item.label(), false)?;
     draw_line(display, 1, "Not implemented", false)?;
     draw_line(display, 3, "Esc/Enter: back", false)?;
+    Ok(())
+}
+
+fn draw_grip<D>(display: &mut D, _item: MenuItem) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    display.clear(BinaryColor::Off)?;
+    draw_line(display, 0, "GRIP", false)?;
+    draw_line(display, 1, "Hold Up: grip", false)?;
+    draw_line(display, 2, "Hold Down: release", false)?;
+    draw_line(display, 3, "Esc/Enter: menu", false)?;
     Ok(())
 }
 

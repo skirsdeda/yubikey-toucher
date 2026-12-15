@@ -5,7 +5,7 @@ A small ESP32 device that watches a YubiKey's user-presence LED and operates a m
 - **Motor A / main axis:** moves the robotic arm up and down.
 - **Motor B / grip:** grips or releases the grounded sausage that substitutes for a finger touching the YubiKey.
 
-The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below; the current firmware still only implements the original single-motor touch sequence.
+The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below. The Grip view provides hold-to-run grip/release control; calibration and persistent settings are still planned.
 
 ## Schematic
 
@@ -104,14 +104,14 @@ cargo run --release
 
 This builds for `xtensa-esp32-none-elf`, flashes the board, and opens the serial monitor using the runner configured in `.cargo/config.toml`. Logs are set to `debug` by default.
 
-The current firmware detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. It does not yet use the OLED, buttons, grip motor, or persisted settings.
+The firmware opens a menu on the OLED. In Grip, holding Up runs the grip motor and holding Down releases it; releasing either button stops the motor, and Esc or Enter returns to the menu with Timings highlighted. Operation still detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. The other views and persisted settings are not yet implemented.
 
 ## Project files
 
 - `src/main.rs` — current pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
-- `src/motor.rs` — current single-motor touch/retract sequence
+- `src/motor.rs` — main-arm touch/retract sequence and grip/release motor control
 - `PLAN.md` — planned UI, persistence, and firmware implementation tasks
 - `schematic.txt` — editable wiring description
 - `schematic.svg` — rendered wiring diagram

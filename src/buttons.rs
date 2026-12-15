@@ -1,7 +1,7 @@
 use embassy_time::{Duration, Ticker};
 use esp_hal::gpio::Input;
 
-const POLL_INTERVAL_MS: u64 = 10;
+pub const POLL_INTERVAL_MS: u64 = 10;
 const DEBOUNCE_POLLS: u8 = 3;
 
 #[derive(Default)]
@@ -42,6 +42,14 @@ impl<'d> Buttons<'d> {
             down: self.down.update(),
             enter: self.enter.update(),
         }
+    }
+
+    pub fn is_up_pressed(&self) -> bool {
+        self.up.pressed
+    }
+
+    pub fn is_down_pressed(&self) -> bool {
+        self.down.pressed
     }
 
     pub async fn next_event(&mut self) -> ButtonEvents {
