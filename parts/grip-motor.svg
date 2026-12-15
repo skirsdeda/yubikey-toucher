@@ -2,8 +2,8 @@
   <path d="M0 40 H34 M0 60 H30" fill="none" stroke="#334155" stroke-width="3" stroke-linecap="round"/>
   <circle cx="60" cy="52" r="36" fill="#f8fafc" stroke="#64748b" stroke-width="3"/>
   <text x="60" y="64" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="36" font-weight="600" fill="#334155">M</text>
-  <text x="8" y="33" font-family="ui-monospace, monospace" font-size="15" font-weight="700" fill="#334155">+</text>
-  <text x="8" y="55" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#334155">−</text>
+  <text x="8" y="33" font-family="ui-monospace, monospace" font-size="15" font-weight="700" fill="#334155">−</text>
+  <text x="8" y="55" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#334155">+</text>
   <defs>
     <linearGradient id="frankfurter" gradientUnits="userSpaceOnUse" x1="46" y1="157" x2="72" y2="153">
       <stop offset="0" stop-color="#ca7966"/>

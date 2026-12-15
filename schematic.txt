@@ -20,16 +20,16 @@ part MotorIcon:
   size: 6x6
   rotatable: false
   pins:
-    1(+): 0, 2, left
-    2(-): 0, 3, left
+    1(-): 0, 2, left
+    2(+): 0, 3, left
 
 part GripMotorIcon:
   image: parts/grip-motor.svg
   size: 8x8
   rotatable: false
   pins:
-    1(+): 0, 2, left
-    2(-): 0, 3, left
+    1(-): 0, 2, left
+    2(+): 0, 3, left
     GND: 6, 0, top
 
 MCU: Keyestudio KS5016 ESP32 PLUS
