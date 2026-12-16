@@ -10,6 +10,7 @@ use strum::{EnumCount, EnumIter, EnumProperty, IntoEnumIterator};
 const ROWS: usize = 4;
 const ROW_HEIGHT: u32 = 8;
 const DISPLAY_WIDTH: u32 = 128;
+const STRIKE_OFFSET: i32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, EnumCount, EnumIter, EnumProperty)]
 pub enum MenuItem {
@@ -19,9 +20,9 @@ pub enum MenuItem {
     Grip,
     #[strum(props(label = "Timings"))]
     Timings,
-    #[strum(props(label = "Test"))]
+    #[strum(props(label = "Test", disabled_hint = "set timings"))]
     Test,
-    #[strum(props(label = "Operation"))]
+    #[strum(props(label = "Operation", disabled_hint = "set timings"))]
     Operation,
     #[strum(props(label = "Sensor"))]
     Sensor,
@@ -52,6 +53,14 @@ impl MenuItem {
         self.get_str("label").expect("menu item must have a label")
     }
 
+    pub fn is_enabled(self) -> bool {
+        true
+    }
+
+    fn disabled_hint(self) -> Option<&'static str> {
+        self.get_str("disabled_hint")
+    }
+
     pub fn draw_view<D>(self, display: &mut D) -> Result<(), D::Error>
     where
         D: DrawTarget<Color = BinaryColor>,
@@ -74,7 +83,50 @@ where
     let first = selected.index().saturating_sub(ROWS - 1);
 
     for (row, item) in MenuItem::iter().skip(first).take(ROWS).enumerate() {
-        draw_line(display, row, item.label(), item == selected)?;
+        draw_menu_line(display, row, item, item == selected)?;
+    }
+
+    Ok(())
+}
+
+fn draw_menu_line<D>(
+    display: &mut D,
+    row: usize,
+    item: MenuItem,
+    highlighted: bool,
+) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    draw_line(display, row, item.label(), highlighted)?;
+    if item.is_enabled() {
+        return Ok(());
+    }
+
+    let y = row as i32 * ROW_HEIGHT as i32;
+    let foreground = if highlighted {
+        BinaryColor::Off
+    } else {
+        BinaryColor::On
+    };
+    let char_width = FONT_5X8.character_size.width;
+
+    Rectangle::new(
+        Point::new(1, y + STRIKE_OFFSET),
+        Size::new(item.label().len() as u32 * char_width, 1),
+    )
+    .into_styled(PrimitiveStyle::with_fill(foreground))
+    .draw(display)?;
+
+    if highlighted && let Some(hint) = item.disabled_hint() {
+        let x = (DISPLAY_WIDTH - 1 - hint.len() as u32 * char_width) as i32;
+        Text::with_baseline(
+            hint,
+            Point::new(x, y),
+            MonoTextStyle::new(&FONT_5X8, foreground),
+            Baseline::Top,
+        )
+        .draw(display)?;
     }
 
     Ok(())
