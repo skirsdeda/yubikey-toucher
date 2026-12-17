@@ -1,4 +1,4 @@
-use embassy_time::Timer;
+use embassy_time::{Duration, Instant};
 use esp_hal::{
     gpio::Output,
     ledc::{
@@ -8,7 +8,89 @@ use esp_hal::{
 };
 use log::{debug, error, info};
 
-use crate::config;
+use crate::{config, settings::Timings};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    Down,
+    Pause,
+    Up,
+}
+
+impl TouchPhase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Down => "Down",
+            Self::Pause => "Pause",
+            Self::Up => "Up",
+        }
+    }
+}
+
+pub struct TouchSequence {
+    timings: Timings,
+    phase: TouchPhase,
+    phase_started: Instant,
+}
+
+impl TouchSequence {
+    pub fn start(arm: &mut MotorArm<'_>, timings: Timings, now: Instant) -> Self {
+        info!(
+            "Starting touch: DOWN {} ms -> PAUSE {} ms -> UP {} ms",
+            timings.down_ms, timings.touch_ms, timings.up_ms
+        );
+        arm.lower_arm();
+        Self {
+            timings,
+            phase: TouchPhase::Down,
+            phase_started: now,
+        }
+    }
+
+    pub fn update(&mut self, arm: &mut MotorArm<'_>, now: Instant) -> bool {
+        let duration_ms = match self.phase {
+            TouchPhase::Down => self.timings.down_ms,
+            TouchPhase::Pause => self.timings.touch_ms,
+            TouchPhase::Up => self.timings.up_ms,
+        };
+        if now.duration_since(self.phase_started) < Duration::from_millis(duration_ms) {
+            return false;
+        }
+
+        match self.phase {
+            TouchPhase::Down => {
+                arm.stop();
+                self.phase = TouchPhase::Pause;
+                self.phase_started = now;
+                false
+            }
+            TouchPhase::Pause => {
+                arm.raise_arm();
+                self.phase = TouchPhase::Up;
+                self.phase_started = now;
+                false
+            }
+            TouchPhase::Up => {
+                arm.stop();
+                info!("Touch sequence complete; motors stopped");
+                true
+            }
+        }
+    }
+
+    pub fn phase(&self) -> TouchPhase {
+        self.phase
+    }
+
+    pub fn remaining_ms(&self, now: Instant) -> u64 {
+        let duration_ms = match self.phase {
+            TouchPhase::Down => self.timings.down_ms,
+            TouchPhase::Pause => self.timings.touch_ms,
+            TouchPhase::Up => self.timings.up_ms,
+        };
+        duration_ms.saturating_sub(now.duration_since(self.phase_started).as_millis())
+    }
+}
 
 pub struct MotorArm<'d> {
     ain1: Output<'d>,
@@ -50,40 +132,6 @@ impl<'d> MotorArm<'d> {
             arm_pwm,
             grip_pwm,
         }
-    }
-
-    pub async fn trigger_touch(&mut self) {
-        info!(
-            "Triggering sausage arm: DOWN {} ms -> HOLD {} ms -> UP {} ms (PWM {}%)",
-            config::MOTOR_DOWN_MS,
-            config::MOTOR_HOLD_MS,
-            config::MOTOR_UP_MS,
-            config::MOTOR_PWM_DUTY_PERCENT
-        );
-
-        self.stop();
-        self.stby.set_high();
-
-        debug!("Motor: running DOWN for {} ms", config::MOTOR_DOWN_MS);
-        self.ain1.set_high();
-        self.ain2.set_low();
-        self.set_arm_duty_checked(config::MOTOR_PWM_DUTY_PERCENT);
-        Timer::after_millis(config::MOTOR_DOWN_MS).await;
-
-        debug!("Motor: holding touch for {} ms", config::MOTOR_HOLD_MS);
-        self.set_arm_duty_checked(0);
-        self.ain1.set_low();
-        self.ain2.set_low();
-        Timer::after_millis(config::MOTOR_HOLD_MS).await;
-
-        debug!("Motor: running UP for {} ms", config::MOTOR_UP_MS);
-        self.ain1.set_low();
-        self.ain2.set_high();
-        self.set_arm_duty_checked(config::MOTOR_PWM_DUTY_PERCENT);
-        Timer::after_millis(config::MOTOR_UP_MS).await;
-
-        self.stop();
-        info!("Sausage arm sequence complete; motor stopped");
     }
 
     pub fn raise_arm(&mut self) {

@@ -5,7 +5,7 @@ A small ESP32 device that watches a YubiKey's user-presence LED and operates a m
 - **Motor A / main axis:** moves the robotic arm up and down.
 - **Motor B / grip:** grips or releases the grounded sausage that substitutes for a finger touching the YubiKey.
 
-The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below. The Grip view provides hold-to-run grip/release control; calibration and persistent settings are still planned.
+The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below. The Grip view provides hold-to-run grip/release control, and the Timings view records and persists the durations used by Operation.
 
 ## Schematic
 
@@ -75,7 +75,7 @@ If a motor moves opposite to its firmware label, swap its two output leads. The 
 
 ## Firmware plan
 
-The planned Calibration and Operation modes, Rust-native persistent settings, and remaining implementation tasks are in [PLAN.md](PLAN.md).
+The remaining UI work, hardware validation, and implementation tasks are in [PLAN.md](PLAN.md).
 
 ## Render the schematic
 
@@ -104,14 +104,17 @@ cargo run --release
 
 This builds for `xtensa-esp32-none-elf`, flashes the board, and opens the serial monitor using the runner configured in `.cargo/config.toml`. Logs are set to `debug` by default.
 
-The firmware opens a menu on the OLED. Home position provides hold-to-run arm raising and lowering; Grip provides hold-to-run grip and release control. Releasing either direction button stops the motor. Esc or Enter stops the motors and returns to the next calibration view. Operation still detects the expected YubiKey blink, runs the main arm down for 500 ms, holds for 500 ms, retracts for 500 ms, and returns the driver to standby. The other views and persisted settings are not yet implemented.
+The firmware opens a menu on the OLED. Home position provides hold-to-run arm raising and lowering; Grip provides hold-to-run grip and release control. Releasing either direction button stops the motor. Timings records the Down hold, the pause before Up is pressed, and the Up hold. Enter saves valid measurements to the dedicated `settings` flash partition; Esc discards them. Test and Operation remain disabled until valid timings are saved. Operation detects the expected YubiKey blink and runs a non-blocking down/pause/up sequence using the persisted durations. Esc or Enter cancels an active sequence and stops both motors. The runner flashes `partitions.csv` along with the application.
 
 ## Project files
 
 - `src/main.rs` — current pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
-- `src/motor.rs` — main-arm jogging and touch/retract sequence, plus grip/release motor control
+- `src/motor.rs` — main-arm jogging and non-blocking touch/retract sequence, plus grip/release motor control
+- `src/settings.rs` — validated, persistent timing settings
+- `src/timings.rs` — three-phase timing recorder
+- `partitions.csv` — application and dedicated settings partition layout
 - `PLAN.md` — planned UI, persistence, and firmware implementation tasks
 - `schematic.txt` — editable wiring description
 - `schematic.svg` — rendered wiring diagram

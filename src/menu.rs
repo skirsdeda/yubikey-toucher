@@ -53,8 +53,11 @@ impl MenuItem {
         self.get_str("label").expect("menu item must have a label")
     }
 
-    pub fn is_enabled(self) -> bool {
-        true
+    pub fn is_enabled(self, timings_valid: bool) -> bool {
+        match self {
+            Self::Test | Self::Operation => timings_valid,
+            _ => true,
+        }
     }
 
     fn disabled_hint(self) -> Option<&'static str> {
@@ -75,7 +78,11 @@ impl MenuItem {
     }
 }
 
-pub fn draw_menu<D>(display: &mut D, selected: MenuItem) -> Result<(), D::Error>
+pub fn draw_menu<D>(
+    display: &mut D,
+    selected: MenuItem,
+    timings_valid: bool,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {
@@ -83,7 +90,7 @@ where
     let first = selected.index().saturating_sub(ROWS - 1);
 
     for (row, item) in MenuItem::iter().skip(first).take(ROWS).enumerate() {
-        draw_menu_line(display, row, item, item == selected)?;
+        draw_menu_line(display, row, item, item == selected, timings_valid)?;
     }
 
     Ok(())
@@ -94,12 +101,13 @@ fn draw_menu_line<D>(
     row: usize,
     item: MenuItem,
     highlighted: bool,
+    timings_valid: bool,
 ) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {
     draw_line(display, row, item.label(), highlighted)?;
-    if item.is_enabled() {
+    if item.is_enabled(timings_valid) {
         return Ok(());
     }
 
@@ -174,8 +182,19 @@ where
     display.clear(BinaryColor::Off)?;
     draw_line(display, 0, "OPERATION", false)?;
     draw_line(display, 1, "Watching...", false)?;
-    draw_line(display, 2, "Static timings", false)?;
+    draw_line(display, 2, "Saved timings", false)?;
     draw_line(display, 3, "Esc/Enter: menu", false)?;
+    Ok(())
+}
+
+pub fn draw_screen<D>(display: &mut D, lines: [&str; ROWS]) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    display.clear(BinaryColor::Off)?;
+    for (row, line) in lines.into_iter().enumerate() {
+        draw_line(display, row, line, false)?;
+    }
     Ok(())
 }
 

@@ -6,9 +6,12 @@
     holding buffers for the duration of a data transfer."
 )]
 
+use core::fmt::{Debug, Write};
+
 use embassy_executor::Spawner;
 use embassy_time::{Duration, Instant, Ticker};
 use esp_backtrace as _;
+use esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN;
 use esp_hal::{
     Blocking,
     analog::adc::{Adc, AdcConfig, AdcPin, Attenuation},
@@ -24,20 +27,28 @@ use esp_hal::{
     time::Rate,
     timer::timg::TimerGroup,
 };
+use esp_storage::FlashStorage;
+use heapless::String;
 use log::{debug, info, warn};
 use ssd1306::{I2CDisplayInterface, Ssd1306, prelude::*};
 
 mod buttons;
 mod detector;
+mod display;
 mod menu;
 mod motor;
 mod range;
+mod settings;
+mod timings;
 
 use buttons::{Buttons, POLL_INTERVAL_MS};
 use detector::{BlinkDetector, MAX_BLINK_INTERVAL_MS, MIN_BLINK_INTERVAL_MS};
-use menu::{MenuItem, draw_menu};
-use motor::MotorArm;
+use display::OledDisplay;
+use menu::{MenuItem, draw_menu, draw_screen};
+use motor::{MotorArm, TouchSequence};
 use range::SignalRanger;
+use settings::{SettingsStorage, Timings};
+use timings::{TimingAction, record_timings};
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -82,9 +93,7 @@ pub mod config {
     // Motor & TB6612FNG PWM (60% of 5V rail ~= 3V effective for 3VDC motor)
     pub const MOTOR_PWM_FREQ_KHZ: u32 = 20;
     pub const MOTOR_PWM_DUTY_PERCENT: u8 = 60;
-    pub const MOTOR_DOWN_MS: u64 = 500;
-    pub const MOTOR_HOLD_MS: u64 = 500;
-    pub const MOTOR_UP_MS: u64 = 500;
+    pub const OPERATION_DISPLAY_INTERVAL_MS: u64 = 100;
 }
 
 fn raw_to_mv(raw: u16) -> i32 {
@@ -194,18 +203,33 @@ async fn main(_spawner: Spawner) -> ! {
         config::BLINK_EDGE_DELTA_TOLERANCE_PERCENT
     );
     info!(
-        "Motor config: {} kHz @ {}% duty, down={} ms, hold={} ms, up={} ms",
+        "Motor config: {} kHz @ {}% duty",
         config::MOTOR_PWM_FREQ_KHZ,
-        config::MOTOR_PWM_DUTY_PERCENT,
-        config::MOTOR_DOWN_MS,
-        config::MOTOR_HOLD_MS,
-        config::MOTOR_UP_MS
+        config::MOTOR_PWM_DUTY_PERCENT
     );
 
-    let mut selected = MenuItem::Timings;
+    let mut flash = FlashStorage::new(peripherals.FLASH);
+    let mut partition_table_buffer = [0; PARTITION_TABLE_MAX_LEN];
+    let mut settings = match SettingsStorage::new(&mut flash, &mut partition_table_buffer) {
+        Ok(storage) => Some(storage),
+        Err(err) => {
+            warn!("Settings storage unavailable: {:?}", err);
+            None
+        }
+    };
+    let mut saved_timings = match settings.as_mut() {
+        Some(storage) => storage.load().await,
+        None => None,
+    };
+
+    let mut selected = if saved_timings.is_some() {
+        MenuItem::Operation
+    } else {
+        MenuItem::Timings
+    };
 
     loop {
-        draw_menu(&mut display, selected).expect("Failed to draw menu");
+        draw_menu(&mut display, selected, saved_timings.is_some()).expect("Failed to draw menu");
         display.flush().expect("Failed to update OLED");
 
         let events = buttons.next_event().await;
@@ -217,7 +241,7 @@ async fn main(_spawner: Spawner) -> ! {
             selected = selected.next();
             continue;
         }
-        if !events.enter {
+        if !events.enter || !selected.is_enabled(saved_timings.is_some()) {
             continue;
         }
 
@@ -246,14 +270,69 @@ async fn main(_spawner: Spawner) -> ! {
             )
             .await;
             selected = MenuItem::Timings;
+        } else if selected == MenuItem::Timings {
+            match record_timings(&mut display, &mut arm, &mut buttons).await {
+                TimingAction::Discard => selected = MenuItem::Timings,
+                TimingAction::Save(timings) if !timings.is_valid() => {
+                    draw_screen(
+                        &mut display,
+                        [
+                            "TIMINGS",
+                            "Invalid durations",
+                            "Use 10..60000 ms",
+                            "Esc/Enter: menu",
+                        ],
+                    )
+                    .expect("Failed to draw Timings");
+                    display.flush().expect("Failed to update OLED");
+                    buttons.wait_for_exit().await;
+                    selected = MenuItem::Timings;
+                }
+                TimingAction::Save(timings) => {
+                    draw_screen(
+                        &mut display,
+                        ["TIMINGS", "Saving...", "", "Do not power off"],
+                    )
+                    .expect("Failed to draw Timings");
+                    display.flush().expect("Failed to update OLED");
+
+                    saved_timings = None;
+                    let saved = match settings.as_mut() {
+                        Some(storage) => storage.save(timings).await,
+                        None => false,
+                    };
+                    if saved {
+                        saved_timings = Some(timings);
+                        selected = MenuItem::Test;
+                    } else {
+                        let message = if settings.is_some() {
+                            "Save failed"
+                        } else {
+                            "Storage unavailable"
+                        };
+                        draw_screen(
+                            &mut display,
+                            ["TIMINGS", message, "Not saved", "Esc/Enter: menu"],
+                        )
+                        .expect("Failed to draw Timings");
+                        display.flush().expect("Failed to update OLED");
+                        buttons.wait_for_exit().await;
+                        selected = MenuItem::Timings;
+                    }
+                }
+            }
         } else if selected == MenuItem::Operation {
             operation_loop(
-                &mut adc1,
-                &mut photo_pin,
-                &mut ranger,
-                &mut limit_led,
+                &mut display,
+                OperationSensor {
+                    adc1: &mut adc1,
+                    photo_pin: &mut photo_pin,
+                    ranger: &mut ranger,
+                    limit_led: &mut limit_led,
+                },
                 &mut arm,
                 &mut buttons,
+                saved_timings.expect("Operation requires valid timings"),
             )
             .await;
             selected = MenuItem::Timings;
@@ -311,29 +390,53 @@ async fn jog_loop<'d>(
     }
 }
 
-async fn operation_loop<'d>(
-    adc1: &mut Adc<'d, ADC1<'d>, Blocking>,
-    photo_pin: &mut AdcPin<GPIO34<'d>, ADC1<'d>>,
-    ranger: &mut SignalRanger<'_>,
-    limit_led: &mut Output<'_>,
+struct OperationSensor<'a, 'd> {
+    adc1: &'a mut Adc<'d, ADC1<'d>, Blocking>,
+    photo_pin: &'a mut AdcPin<GPIO34<'d>, ADC1<'d>>,
+    ranger: &'a mut SignalRanger<'d>,
+    limit_led: &'a mut Output<'d>,
+}
+
+async fn operation_loop<'d, D>(
+    display: &mut D,
+    sensor: OperationSensor<'_, 'd>,
     arm: &mut MotorArm<'_>,
     buttons: &mut Buttons<'_>,
-) {
-    info!("Entering Operation with static timing configuration");
+    timings: Timings,
+) where
+    D: OledDisplay,
+    D::Error: Debug,
+{
+    info!("Entering Operation with persisted timings: {:?}", timings);
+    arm.stop();
     let mut detector = BlinkDetector::new();
     let mut ticker = Ticker::every(Duration::from_millis(config::ADC_SAMPLE_INTERVAL_MS));
     let mut last_status_log = Instant::now();
+    let mut last_display_update = Instant::now();
+    let mut sequence: Option<TouchSequence> = None;
+    let mut touch_count = 0_u32;
 
     loop {
         ticker.next().await;
 
         let events = buttons.update();
         if events.escape || events.enter {
-            info!("Leaving Operation");
+            arm.stop();
+            info!("Leaving Operation; motors stopped");
             return;
         }
 
-        let raw = match nb::block!(adc1.read_oneshot(photo_pin)) {
+        let now = Instant::now();
+        if let Some(active) = sequence.as_mut()
+            && active.update(arm, now)
+        {
+            sequence = None;
+            detector.reset();
+            sensor.ranger.reset_average();
+            last_status_log = now;
+        }
+
+        let raw = match nb::block!(sensor.adc1.read_oneshot(sensor.photo_pin)) {
             Ok(val) => val,
             Err(err) => {
                 warn!("ADC read error: {:?}", err);
@@ -343,13 +446,10 @@ async fn operation_loop<'d>(
 
         let mv = raw_to_mv(raw);
         if !(config::SIGNAL_LOW_THRESHOLD_MV..=config::SIGNAL_HIGH_THRESHOLD_MV).contains(&mv) {
-            limit_led.set_high();
+            sensor.limit_led.set_high();
         } else {
-            limit_led.set_low();
+            sensor.limit_led.set_low();
         }
-
-        let now = Instant::now();
-        let now_ms = now.as_millis();
 
         if now.duration_since(last_status_log) >= Duration::from_millis(config::ADC_LOG_INTERVAL_MS)
         {
@@ -357,20 +457,93 @@ async fn operation_loop<'d>(
                 "Phototransistor: raw={}, {} mV, range={}",
                 raw,
                 mv,
-                ranger.current_label()
+                sensor.ranger.current_label()
             );
             last_status_log = now;
         }
 
-        if ranger.update(mv) {
+        let range_changed = sensor.ranger.update(mv);
+        if range_changed {
             detector.reset();
-            continue;
         }
 
-        if detector.update(now_ms, mv) {
-            arm.trigger_touch().await;
-            ranger.reset_average();
-            last_status_log = Instant::now();
+        if sequence.is_none() && !range_changed && detector.update(now.as_millis(), mv) {
+            touch_count = touch_count.saturating_add(1);
+            sequence = Some(TouchSequence::start(arm, timings, now));
+        }
+
+        if now.duration_since(last_display_update)
+            >= Duration::from_millis(config::OPERATION_DISPLAY_INTERVAL_MS)
+        {
+            draw_operation_display(
+                display,
+                sequence.as_ref(),
+                now,
+                timings,
+                touch_count,
+                mv,
+                sensor.ranger.current_label(),
+            );
+            last_display_update = now;
         }
     }
+}
+
+fn draw_operation_display<D>(
+    display: &mut D,
+    sequence: Option<&TouchSequence>,
+    now: Instant,
+    timings: Timings,
+    touch_count: u32,
+    mv: i32,
+    range_label: &str,
+) where
+    D: OledDisplay,
+    D::Error: Debug,
+{
+    let mut title = String::<32>::new();
+    let mut detail = String::<32>::new();
+    let mut summary = String::<32>::new();
+
+    if let Some(sequence) = sequence {
+        write!(title, "OP #{} {}", touch_count, sequence.phase().label()).unwrap();
+        write!(detail, "{} ms remaining", sequence.remaining_ms(now)).unwrap();
+        write!(
+            summary,
+            "D{} P{} U{} ms",
+            timings.down_ms, timings.touch_ms, timings.up_ms
+        )
+        .unwrap();
+        draw_screen(
+            display,
+            [
+                title.as_str(),
+                detail.as_str(),
+                summary.as_str(),
+                "Esc/Enter: stop",
+            ],
+        )
+        .expect("Failed to draw Operation");
+    } else {
+        let status = if mv < config::SIGNAL_LOW_THRESHOLD_MV {
+            "LOW"
+        } else if mv > config::SIGNAL_HIGH_THRESHOLD_MV {
+            "HIGH"
+        } else {
+            "OK"
+        };
+        write!(title, "OPERATION #{}", touch_count).unwrap();
+        write!(detail, "{}mV {} {}", mv, range_label, status).unwrap();
+        draw_screen(
+            display,
+            [
+                title.as_str(),
+                "Watching; grip manual",
+                detail.as_str(),
+                "Esc/Enter: menu",
+            ],
+        )
+        .expect("Failed to draw Operation");
+    }
+    display.present();
 }
