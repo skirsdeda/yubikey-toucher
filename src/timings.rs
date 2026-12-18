@@ -44,6 +44,7 @@ where
     let mut down_ms = 0;
     let mut touch_ms = 0;
     let mut up_ms = 0;
+    let mut up_slowed = false;
 
     draw_screen(
         display,
@@ -115,6 +116,7 @@ where
                 if buttons.is_up_pressed() {
                     touch_ms = elapsed_ms(touch_started, now);
                     movement_started = Some(now);
+                    up_slowed = false;
                     arm.raise_arm();
                     phase = Phase::Up;
 
@@ -134,9 +136,15 @@ where
                 }
             }
             Phase::Up => {
+                let started = movement_started.unwrap_or(now);
+                if !up_slowed && elapsed_ms(started, now) >= down_ms {
+                    arm.slow_arm();
+                    up_slowed = true;
+                }
+
                 if !buttons.is_up_pressed() {
                     arm.stop();
-                    up_ms = elapsed_ms(movement_started.unwrap_or(now), now);
+                    up_ms = elapsed_ms(started, now);
                     phase = Phase::Complete;
 
                     let mut down_touch_line = String::<32>::new();

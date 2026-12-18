@@ -5,7 +5,7 @@ A small ESP32 device that watches a YubiKey's user-presence LED and operates a m
 - **Motor A / main axis:** moves the robotic arm up and down.
 - **Motor B / grip:** grips or releases the grounded sausage that substitutes for a finger touching the YubiKey.
 
-The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. The expanded wiring is documented below. The Grip view provides hold-to-run grip/release control, and the Timings view records and persists the durations used by Operation.
+The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor input is sampled through ADC1, and each motor is driven with 20 kHz PWM at 60% duty while moving. During the final upward approach, the arm slows to 50% of its normal speed. The expanded wiring is documented below. The Grip view provides hold-to-run grip/release control, and the Timings view records and persists the durations used by Operation.
 
 ## Schematic
 
@@ -104,7 +104,7 @@ cargo run --release
 
 This builds for `xtensa-esp32-none-elf`, flashes the board, and opens the serial monitor using the runner configured in `.cargo/config.toml`. Logs are set to `debug` by default.
 
-The firmware opens a menu on the OLED. Home position provides hold-to-run arm raising and lowering; Grip provides hold-to-run grip and release control. Releasing either direction button stops the motor. Timings records the Down hold, the pause before Up is pressed, and the Up hold. Enter saves valid measurements to the dedicated `settings` flash partition; Esc discards them. Test and Operation remain disabled until valid timings are saved. Operation detects the expected YubiKey blink and runs a non-blocking down/pause/up sequence using the persisted durations. Esc or Enter cancels an active sequence and stops both motors. The runner flashes `partitions.csv` along with the application.
+The firmware opens a menu on the OLED. Home position provides hold-to-run arm raising and lowering; Grip provides hold-to-run grip and release control. Releasing either direction button stops the motor. Timings records the Down hold, the pause before Up is pressed, and the Up hold. After the arm has risen for the recorded Down duration, its speed drops to 50% both while recording Up and during Operation. Valid timings require Up to be longer than Down. Enter saves valid measurements to the dedicated `settings` flash partition; Esc discards them. Test and Operation remain disabled until valid timings are saved. Operation detects the expected YubiKey blink and runs a non-blocking down/pause/up sequence using the persisted durations. Esc or Enter cancels an active sequence and stops both motors. The runner flashes `partitions.csv` along with the application.
 
 ## Project files
 

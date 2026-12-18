@@ -31,6 +31,7 @@ pub struct TouchSequence {
     timings: Timings,
     phase: TouchPhase,
     phase_started: Instant,
+    up_slowed: bool,
 }
 
 impl TouchSequence {
@@ -44,10 +45,19 @@ impl TouchSequence {
             timings,
             phase: TouchPhase::Down,
             phase_started: now,
+            up_slowed: false,
         }
     }
 
     pub fn update(&mut self, arm: &mut MotorArm<'_>, now: Instant) -> bool {
+        if self.phase == TouchPhase::Up
+            && !self.up_slowed
+            && now.duration_since(self.phase_started) >= Duration::from_millis(self.timings.down_ms)
+        {
+            arm.slow_arm();
+            self.up_slowed = true;
+        }
+
         let duration_ms = match self.phase {
             TouchPhase::Down => self.timings.down_ms,
             TouchPhase::Pause => self.timings.touch_ms,
@@ -142,6 +152,14 @@ impl<'d> MotorArm<'d> {
     pub fn lower_arm(&mut self) {
         info!("Main arm: lowering");
         self.drive_arm(false);
+    }
+
+    pub fn slow_arm(&mut self) {
+        let duty_pct = (u16::from(config::MOTOR_PWM_DUTY_PERCENT)
+            * u16::from(config::ARM_UP_SLOW_SPEED_PERCENT)
+            / 100) as u8;
+        info!("Main arm: slowing to {}% duty", duty_pct);
+        self.set_arm_duty_checked(duty_pct);
     }
 
     pub fn grip(&mut self) {

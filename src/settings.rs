@@ -32,9 +32,10 @@ pub struct Timings {
 
 impl Timings {
     pub fn is_valid(self) -> bool {
-        [self.down_ms, self.touch_ms, self.up_ms]
-            .into_iter()
-            .all(|value| (MIN_TIMING_MS..=MAX_TIMING_MS).contains(&value))
+        self.up_ms > self.down_ms
+            && [self.down_ms, self.touch_ms, self.up_ms]
+                .into_iter()
+                .all(|value| (MIN_TIMING_MS..=MAX_TIMING_MS).contains(&value))
     }
 }
 

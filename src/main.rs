@@ -93,6 +93,7 @@ pub mod config {
     // Motor & TB6612FNG PWM (60% of 5V rail ~= 3V effective for 3VDC motor)
     pub const MOTOR_PWM_FREQ_KHZ: u32 = 20;
     pub const MOTOR_PWM_DUTY_PERCENT: u8 = 60;
+    pub const ARM_UP_SLOW_SPEED_PERCENT: u8 = 50;
     pub const OPERATION_DISPLAY_INTERVAL_MS: u64 = 100;
 }
 
@@ -274,16 +275,13 @@ async fn main(_spawner: Spawner) -> ! {
             match record_timings(&mut display, &mut arm, &mut buttons).await {
                 TimingAction::Discard => selected = MenuItem::Timings,
                 TimingAction::Save(timings) if !timings.is_valid() => {
-                    draw_screen(
-                        &mut display,
-                        [
-                            "TIMINGS",
-                            "Invalid durations",
-                            "Use 10..60000 ms",
-                            "Esc/Enter: menu",
-                        ],
-                    )
-                    .expect("Failed to draw Timings");
+                    let (message, hint) = if timings.up_ms <= timings.down_ms {
+                        ("Up must exceed Down", "Record a longer Up")
+                    } else {
+                        ("Invalid durations", "Use 10..60000 ms")
+                    };
+                    draw_screen(&mut display, ["TIMINGS", message, hint, "Esc/Enter: menu"])
+                        .expect("Failed to draw Timings");
                     display.flush().expect("Failed to update OLED");
                     buttons.wait_for_exit().await;
                     selected = MenuItem::Timings;
