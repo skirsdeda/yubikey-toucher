@@ -39,6 +39,7 @@ mod menu;
 mod motor;
 mod range;
 mod settings;
+mod test;
 mod timings;
 
 use buttons::{Buttons, POLL_INTERVAL_MS};
@@ -48,6 +49,7 @@ use menu::{MenuItem, draw_menu, draw_screen};
 use motor::{MotorArm, TouchSequence};
 use range::SignalRanger;
 use settings::{SettingsStorage, Timings};
+use test::run_test;
 use timings::{TimingAction, record_timings};
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -95,6 +97,7 @@ pub mod config {
     pub const MOTOR_PWM_DUTY_PERCENT: u8 = 60;
     pub const ARM_UP_SLOW_SPEED_PERCENT: u8 = 50;
     pub const OPERATION_DISPLAY_INTERVAL_MS: u64 = 100;
+    pub const TEST_DISPLAY_INTERVAL_MS: u64 = 100;
 }
 
 fn raw_to_mv(raw: u16) -> i32 {
@@ -319,6 +322,15 @@ async fn main(_spawner: Spawner) -> ! {
                     }
                 }
             }
+        } else if selected == MenuItem::Test {
+            run_test(
+                &mut display,
+                &mut arm,
+                &mut buttons,
+                saved_timings.expect("Test requires valid timings"),
+            )
+            .await;
+            selected = MenuItem::Operation;
         } else if selected == MenuItem::Operation {
             operation_loop(
                 &mut display,
