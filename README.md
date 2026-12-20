@@ -83,8 +83,10 @@ The schematic source uses [schematic.txt](https://github.com/FelixLttks/schemati
 
 ```sh
 uv sync
-uv run schematic render schematic.txt -o schematic.svg --effort thorough
+uv run render-schematic
 ```
+
+The render script compacts the OLED, button, and limit-LED groups, then reroutes the affected connections without crossing component bodies or labels. `I2C_SDA` and `I2C_SCL` use per-pin net labels, so additional I2C modules can share the buses without long wires across the drawing. Strict routing tries up to 10 increasingly spacious placements and then renders the attempt with the fewest open nets, printing a warning if any remain. The live preview below shows the automatic layout without these adjustments.
 
 For a live preview while editing the main wiring:
 
@@ -118,5 +120,6 @@ The firmware opens a menu on the OLED. Home position provides hold-to-run arm ra
 - `partitions.csv` — application and dedicated settings partition layout
 - `PLAN.md` — planned UI, persistence, and firmware implementation tasks
 - `schematic.txt` — editable wiring description
-- `schematic.svg` — rendered wiring diagram
+- `schematic.svg` — rendered and compacted wiring diagram
+- `scripts/render_schematic.py` — rendering, generic placement compaction, and collision-aware routing
 - `parts/` — custom schematic artwork

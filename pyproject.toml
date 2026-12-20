@@ -5,8 +5,18 @@ description = "Local schematic rendering tools for yubikey-toucher"
 requires-python = ">=3.10"
 dependencies = ["schematic-txt"]
 
+[project.scripts]
+render-schematic = "scripts.render_schematic:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["scripts"]
+
 [tool.uv]
-package = false
+package = true
 
 [tool.uv.sources]
 schematic-txt = { git = "https://github.com/FelixLttks/schematic.txt", tag = "v0.3.0" }
