@@ -24,6 +24,27 @@ impl Edge {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EdgeReading {
+    pub edge: Edge,
+    pub level_mv: i32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Detection {
+    pub blink_detected: bool,
+    pub edge: Option<EdgeReading>,
+}
+
+impl Detection {
+    fn from_edge(reading: EdgeReading) -> Self {
+        Self {
+            blink_detected: false,
+            edge: Some(reading),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Sample {
     ts_ms: u64,
@@ -61,7 +82,7 @@ impl BlinkDetector {
         self.state = State::Idle;
     }
 
-    pub fn update(&mut self, now_ms: u64, mv: i32) -> bool {
+    pub fn update(&mut self, now_ms: u64, mv: i32) -> Detection {
         if let State::WaitingSecondEdge {
             first_edge,
             first_edge_ms,
@@ -93,7 +114,11 @@ impl BlinkDetector {
         };
 
         let Some((edge, edge_delta_mv)) = detected_edge else {
-            return false;
+            return Detection::default();
+        };
+        let reading = EdgeReading {
+            edge,
+            level_mv: edge_delta_mv,
         };
 
         match self.state {
@@ -108,7 +133,7 @@ impl BlinkDetector {
                     first_edge_ms: now_ms,
                     first_edge_delta_mv: edge_delta_mv,
                 };
-                false
+                Detection::from_edge(reading)
             }
             State::WaitingSecondEdge {
                 first_edge,
@@ -125,7 +150,7 @@ impl BlinkDetector {
                             first_edge_delta_mv: first_edge_delta_mv.max(edge_delta_mv),
                         };
                     }
-                    return false;
+                    return Detection::from_edge(reading);
                 }
 
                 let delta_tolerance_mv =
@@ -148,7 +173,10 @@ impl BlinkDetector {
                         edge_delta_mv
                     );
                     self.reset();
-                    return true;
+                    return Detection {
+                        blink_detected: true,
+                        edge: Some(reading),
+                    };
                 }
 
                 if elapsed < MIN_BLINK_INTERVAL_MS {
@@ -162,7 +190,7 @@ impl BlinkDetector {
                         edge, edge_delta_mv, first_edge_delta_mv, delta_tolerance_mv
                     );
                 } else {
-                    return false;
+                    return Detection::from_edge(reading);
                 }
                 self.keep_only_sample(Sample { ts_ms: now_ms, mv });
                 self.state = State::WaitingSecondEdge {
@@ -170,7 +198,7 @@ impl BlinkDetector {
                     first_edge_ms: now_ms,
                     first_edge_delta_mv: edge_delta_mv,
                 };
-                false
+                Detection::from_edge(reading)
             }
         }
     }

@@ -38,6 +38,7 @@ mod display;
 mod menu;
 mod motor;
 mod range;
+mod sensor;
 mod settings;
 mod test;
 mod timings;
@@ -48,6 +49,7 @@ use display::OledDisplay;
 use menu::{MenuItem, draw_menu, draw_screen};
 use motor::{MotorArm, TouchSequence};
 use range::SignalRanger;
+use sensor::run_sensor;
 use settings::{SettingsStorage, Timings};
 use test::run_test;
 use timings::{TimingAction, record_timings};
@@ -82,8 +84,8 @@ pub mod config {
     pub const SIGNAL_AVERAGE_WINDOW_MS: u64 = 1_000;
     pub const SIGNAL_AVERAGE_SAMPLES: usize =
         (SIGNAL_AVERAGE_WINDOW_MS / ADC_SAMPLE_INTERVAL_MS) as usize;
-    pub const SIGNAL_LOW_THRESHOLD_MV: i32 = 1_000;
-    pub const SIGNAL_HIGH_THRESHOLD_MV: i32 = 2_000;
+    pub const SIGNAL_LOW_THRESHOLD_MV: i32 = 500;
+    pub const SIGNAL_HIGH_THRESHOLD_MV: i32 = 2_500;
 
     // YubiKey blink detection
     pub const EDGE_THRESHOLD_MV: i32 = 100;
@@ -98,6 +100,7 @@ pub mod config {
     pub const ARM_UP_SLOW_SPEED_PERCENT: u8 = 50;
     pub const OPERATION_DISPLAY_INTERVAL_MS: u64 = 100;
     pub const TEST_DISPLAY_INTERVAL_MS: u64 = 100;
+    pub const SENSOR_DISPLAY_INTERVAL_MS: u64 = 100;
 }
 
 fn raw_to_mv(raw: u16) -> i32 {
@@ -346,6 +349,17 @@ async fn main(_spawner: Spawner) -> ! {
             )
             .await;
             selected = MenuItem::Timings;
+        } else if selected == MenuItem::Sensor {
+            run_sensor(
+                &mut display,
+                &mut adc1,
+                &mut photo_pin,
+                &mut ranger,
+                &mut limit_led,
+                &mut buttons,
+            )
+            .await;
+            selected = MenuItem::HomePosition;
         } else {
             buttons.wait_for_exit().await;
             selected = selected.next();
@@ -477,7 +491,10 @@ async fn operation_loop<'d, D>(
             detector.reset();
         }
 
-        if sequence.is_none() && !range_changed && detector.update(now.as_millis(), mv) {
+        if sequence.is_none()
+            && !range_changed
+            && detector.update(now.as_millis(), mv).blink_detected
+        {
             touch_count = touch_count.saturating_add(1);
             sequence = Some(TouchSequence::start(arm, timings, now));
         }

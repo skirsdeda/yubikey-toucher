@@ -198,7 +198,12 @@ where
     Ok(())
 }
 
-fn draw_line<D>(display: &mut D, row: usize, text: &str, highlighted: bool) -> Result<(), D::Error>
+pub(crate) fn draw_line<D>(
+    display: &mut D,
+    row: usize,
+    text: &str,
+    highlighted: bool,
+) -> Result<(), D::Error>
 where
     D: DrawTarget<Color = BinaryColor>,
 {

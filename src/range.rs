@@ -4,6 +4,7 @@ use log::info;
 use crate::config;
 
 const RESISTOR_LABELS: [&str; 4] = ["22k", "47k", "100k", "1M"];
+pub const RANGE_COUNT: usize = RESISTOR_LABELS.len();
 const DEFAULT_RESISTOR_INDEX: usize = RESISTOR_LABELS.len() - 1;
 
 struct SignalAverage {
@@ -71,6 +72,10 @@ impl<'d> SignalRanger<'d> {
 
     pub fn current_label(&self) -> &'static str {
         RESISTOR_LABELS[self.resistor_index]
+    }
+
+    pub fn sensitivity_index(&self) -> usize {
+        RESISTOR_LABELS.len() - 1 - self.resistor_index
     }
 
     pub fn reset_average(&mut self) {

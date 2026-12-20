@@ -62,7 +62,7 @@ The repetition test can help the user inspect mechanical position drift. Because
 
 ### Sensor
 
-- Display live phototransistor voltage, raw ADC, selected auto-range resistance, and clear LOW/OK/HIGH status for the 1-2 V window.
+- Display live phototransistor voltage, raw ADC, selected auto-range resistance, and clear LOW/OK/HIGH status for the 0.5-2.5 V window.
 - Esc or Enter returns to the menu with **Home position** highlighted, wrapping the normal next-item navigation order.
 
 The 128×32 OLED can show approximately four lines of 8-pixel-high text. Use compact menus and status screens, and refresh the display at a moderate rate so I²C transfers do not interfere with ADC sampling or motor timing.

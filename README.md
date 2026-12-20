@@ -61,9 +61,9 @@ Esc is on the left, Up and Down are aligned vertically in the center, and Enter 
 
 ### Phototransistor and auto-ranging
 
-Q1 is an NPN phototransistor aimed at the YubiKey LED. R1-R4 form a switchable pull-down ladder: darkness produces a low ADC voltage, while light makes Q1 conduct and raises the voltage. The firmware starts with 1 MΩ grounded, then switches one resistor at a time to keep the one-second average signal between 1 V and 2 V. The selected pin is output-low and all other ladder pins are inputs. Below 1 V it selects the next higher resistance; above 2 V it selects the next lower resistance.
+Q1 is an NPN phototransistor aimed at the YubiKey LED. R1-R4 form a switchable pull-down ladder: darkness produces a low ADC voltage, while light makes Q1 conduct and raises the voltage. The firmware starts with 1 MΩ grounded, then switches one resistor at a time to keep the one-second average signal between 0.5 V and 2.5 V. The selected pin is output-low and all other ladder pins are inputs. Below 0.5 V it selects the next higher resistance; above 2.5 V it selects the next lower resistance.
 
-The red limit LED turns on immediately whenever any single ADC sample is below 1 V or above 2 V. The OLED diagnostics should show the measured voltage or raw ADC value, selected resistance, and whether the signal is inside the 1-2 V window.
+The red limit LED turns on immediately whenever any single ADC sample is below 0.5 V or above 2.5 V. The Sensor view shows a four-segment range/voltage bar, min/avg/max and latest detected edge amplitudes, measured voltage, raw ADC value, selected resistance, and whether the signal is inside the 0.5-2.5 V window.
 
 Blink candidates require a greater-than-100 mV transition. A blink is accepted only when the opposite edge arrives within 361-399 ms (380 ms +/- 5%) and its amplitude is within 20% of the first edge's amplitude. Range changes reset the detector so switching cannot produce a false blink.
 
@@ -111,6 +111,7 @@ The firmware opens a menu on the OLED. Home position provides hold-to-run arm ra
 - `src/main.rs` — current pin assignments, ADC sampling, limit indicator, PWM setup, and application loop
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
+- `src/sensor.rs` — live sensor diagnostics, auto-range progress, and edge-level statistics
 - `src/motor.rs` — main-arm jogging and non-blocking touch/retract sequence, plus grip/release motor control
 - `src/settings.rs` — validated, persistent timing settings
 - `src/timings.rs` — three-phase timing recorder
