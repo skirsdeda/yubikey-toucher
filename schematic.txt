@@ -45,6 +45,10 @@ DRIVER: TB6612FNG module
 OLED: DFRobot DFR0648 128x32 I2C
   pins: VCC, GND, SCL, SDA
 
+# Place both capacitors close to the OLED power pins.
+C1: capacitor 470uF
+C2: capacitor 100nF
+
 Q1: PhototransistorIcon
 R1: resistor 22k
   rotatable: false
@@ -92,8 +96,8 @@ M1: MotorIcon
 M2: GripMotorIcon
 
 MCU.5V -> DRIVER.VM : 5V
-MCU.3V3 -> DRIVER.VCC, Q1.C, OLED.VCC, R5.1, R6.1, R7.1, R8.1 : 3V3
-MCU.GND -> DRIVER.GND, D9.K, OLED.GND, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
+MCU.3V3 -> DRIVER.VCC, Q1.C, OLED.VCC, C1.1, C2.1, R5.1, R6.1, R7.1, R8.1 : 3V3
+MCU.GND -> DRIVER.GND, D9.K, OLED.GND, C1.2, C2.2, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
 
 MCU.GPIO34 -> Q1.E, R1.1, R2.1, R3.1, R4.1 : PHOTO_ADC
 MCU.GPIO32 -> R1.2 : RANGE_22K
