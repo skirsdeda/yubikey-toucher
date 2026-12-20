@@ -11,40 +11,43 @@ The firmware is written in Rust with `esp-hal` and Embassy. The phototransistor 
 
 ![YubiKey Toucher wiring schematic](schematic.svg)
 
-The ESP32 board is USB-powered. Its 5 V output powers the motor stage, while 3.3 V powers the TB6612FNG logic, phototransistor circuit, OLED, and button pull-ups. All grounds are common, including the grounded sausage contact. Only one of the driver's redundant GND pins needs an external ground connection.
+The ESP32 board is USB-powered. Its 5 V output passes through a DFRobot SEN0291 INA219 wattmeter before powering the motor stage, while 3.3 V powers the TB6612FNG logic, phototransistor circuit, OLED, wattmeter logic, and button pull-ups. All grounds are common, including the grounded sausage contact. Only one of the driver's redundant GND pins needs an external ground connection.
 
 The drawing preserves the driver's physical pin order. Side A is `VM, VCC, GND, AO1, AO2, BO2, BO1, GND`; Side B is `PWMA, AIN2, AIN1, STBY, BIN1, BIN2, PWMB, GND`.
 
 ### Pin assignments
 
-| ESP32 / driver signal | Connection                                 | Purpose                                     |
-| --------------------- | ------------------------------------------ | ------------------------------------------- |
-| 5V                    | TB6612FNG VM                               | Motor supply                                |
-| 3V3                   | Driver VCC, Q1 collector, OLED VCC, R5-R8  | Logic, sensor, display, and button pull-ups |
-| GND                   | Driver, OLED, D9, buttons, sausage contact | Common ground                               |
-| GPIO34 / ADC1_CH6     | Q1 emitter and R1-R4 high sides            | Phototransistor measurement                 |
-| GPIO32                | R1 (22 kΩ) low side                        | 22 kΩ range select                          |
-| GPIO33                | R2 (47 kΩ) low side                        | 47 kΩ range select                          |
-| GPIO18                | R3 (100 kΩ) low side                       | 100 kΩ range select                         |
-| GPIO19                | R4 (1 MΩ) low side                         | 1 MΩ range select                           |
-| GPIO23                | Red limit LED D9 through R9                | Immediate out-of-range indication           |
-| GPIO21 / SDA          | OLED SDA                                   | I²C data                                    |
-| GPIO22 / SCL          | OLED SCL                                   | I²C clock                                   |
-| GPIO35                | SW1 and R5                                 | Esc button, active low                      |
-| GPIO36 / SVP          | SW2 and R6                                 | Up button, active low                       |
-| GPIO39 / SVN          | SW3 and R7                                 | Down button, active low                     |
-| GPIO4                 | SW4 and R8                                 | Enter button, active low                    |
-| GPIO25                | AIN1                                       | Main-arm direction input 1                  |
-| GPIO26                | AIN2                                       | Main-arm direction input 2                  |
-| GPIO27                | PWMA                                       | Main-arm speed/PWM                          |
-| GPIO16                | BIN1                                       | Grip direction input 1                      |
-| GPIO17                | BIN2                                       | Grip direction input 2                      |
-| GPIO13                | PWMB                                       | Grip speed/PWM                              |
-| GPIO14                | STBY                                       | Shared motor-driver enable                  |
-| AO1, AO2              | M1 pins 1(+), 2(−)                         | Main-arm motor output                       |
-| BO2, BO1              | M2 pins 1(+), 2(−)                         | Grip motor output in physical pin order     |
+| ESP32 / driver signal | Connection                                          | Purpose                                     |
+| --------------------- | --------------------------------------------------- | ------------------------------------------- |
+| 5V                    | SEN0291 IN+                                         | Motor-supply measurement input              |
+| SEN0291 IN−           | TB6612FNG VM                                        | Measured motor supply                       |
+| 3V3                   | Driver VCC, Q1 collector, OLED/SEN0291 VCC, R5-R8   | Logic, sensor, display, and button pull-ups |
+| GND                   | Driver, OLED, SEN0291, D9, buttons, sausage contact | Common ground                               |
+| GPIO34 / ADC1_CH6     | Q1 emitter and R1-R4 high sides                     | Phototransistor measurement                 |
+| GPIO32                | R1 (22 kΩ) low side                                 | 22 kΩ range select                          |
+| GPIO33                | R2 (47 kΩ) low side                                 | 47 kΩ range select                          |
+| GPIO18                | R3 (100 kΩ) low side                                | 100 kΩ range select                         |
+| GPIO19                | R4 (1 MΩ) low side                                  | 1 MΩ range select                           |
+| GPIO23                | Red limit LED D9 through R9                         | Immediate out-of-range indication           |
+| GPIO21 / SDA          | OLED SDA, SEN0291 SDA                               | I²C data                                    |
+| GPIO22 / SCL          | OLED SCL, SEN0291 SCL                               | I²C clock                                   |
+| GPIO35                | SW1 and R5                                          | Esc button, active low                      |
+| GPIO36 / SVP          | SW2 and R6                                          | Up button, active low                       |
+| GPIO39 / SVN          | SW3 and R7                                          | Down button, active low                     |
+| GPIO4                 | SW4 and R8                                          | Enter button, active low                    |
+| GPIO25                | AIN1                                                | Main-arm direction input 1                  |
+| GPIO26                | AIN2                                                | Main-arm direction input 2                  |
+| GPIO27                | PWMA                                                | Main-arm speed/PWM                          |
+| GPIO16                | BIN1                                                | Grip direction input 1                      |
+| GPIO17                | BIN2                                                | Grip direction input 2                      |
+| GPIO13                | PWMB                                                | Grip speed/PWM                              |
+| GPIO14                | STBY                                                | Shared motor-driver enable                  |
+| AO1, AO2              | M1 pins 1(+), 2(−)                                  | Main-arm motor output                       |
+| BO2, BO1              | M2 pins 1(+), 2(−)                                  | Grip motor output in physical pin order     |
 
 The DFRobot DFR0648 is a monochrome 128×32 I²C OLED. Power it from 3.3 V so any on-module I²C pull-ups remain at an ESP32-safe voltage; do not assume the KS5016 I²C header's `V` pin is 3.3 V. Its I²C address is typically `0x3C`, but the implementation should confirm this with a bus scan.
+
+The SEN0291 shares the OLED's I²C bus and is also powered from 3.3 V. Connect MCU 5 V to `IN+` and `IN−` to the driver's `VM`, so motor current reads positive. Set its address DIP switches to `0x45`, or change `config::WATTMETER_I2C_ADDRESS` to match. Firmware uses DFRobot's fixed 1 mA/bit calibration; for safety-critical use, verify the 300 mA trip point against an external meter.
 
 ### Buttons
 
@@ -72,6 +75,10 @@ Blink candidates require a greater-than-100 mV transition. A blink is accepted o
 Channel A drives the main arm axis. Channel B grips or releases the sausage; no DPDT relay is required. Each channel has independent direction and PWM control, while `STBY` is shared. The firmware should prevent simultaneous motor operation and keep both channels stopped while switching between them.
 
 If a motor moves opposite to its firmware label, swap its two output leads. The 5 V supply and driver must remain within the selected motor's stall-current limits. Only one motor runs at a time, so adding the grip motor does not add a second simultaneous motor load.
+
+Motor starts ramp PWM linearly from 30% to the normal 60% over 150 ms to reduce inrush current. Stopping or changing direction cancels the ramp, and the existing final upward slow-down takes precedence over it.
+
+The wattmeter is checked every 10 ms while motor controls or sequences are active. Five consecutive readings above 300 mA (approximately 50 ms) stop both motors, filtering normal startup spikes while retaining sustained-stall protection. In Home position and Grip, the active command stays inhibited until all direction buttons are released. In Timings, Test, and Operation, it aborts the sequence and opens Safety Mode; Operation also stops all phototransistor and blink processing. Safety Mode ignores Up/Down, displays the maximum sampled current, and returns to the main menu only on Esc or Enter.
 
 ## Firmware plan
 
@@ -114,7 +121,8 @@ The firmware opens a menu on the OLED. Home position provides hold-to-run arm ra
 - `src/range.rs` — resistor ladder control and moving-average auto-ranging
 - `src/detector.rs` — timing- and amplitude-matched YubiKey blink-edge detection
 - `src/sensor.rs` — live sensor diagnostics, auto-range progress, and edge-level statistics
-- `src/motor.rs` — main-arm jogging and non-blocking touch/retract sequence, plus grip/release motor control
+- `src/motor.rs` — main-arm jogging and non-blocking touch/retract sequence, grip/release control, and overcurrent safety
+- `src/wattmeter.rs` — DFRobot SEN0291 / INA219 configuration and current readings
 - `src/settings.rs` — validated, persistent timing settings
 - `src/timings.rs` — three-phase timing recorder
 - `partitions.csv` — application and dedicated settings partition layout

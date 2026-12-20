@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import math
+from dataclasses import replace
 from itertools import combinations
 from pathlib import Path
 
@@ -12,11 +13,11 @@ from schematic_txt.layout import EFFORT_LEVELS, config_for_effort, layout_schema
 from schematic_txt.layout.config import LayoutConfig
 from schematic_txt.layout.engine import _emit, _Placed, _spread
 from schematic_txt.layout.labels import place_net_labels
-from schematic_txt.layout.netlist import Netlist, Terminal, build_netlist
+from schematic_txt.layout.netlist import NetInfo, Netlist, Terminal, build_netlist
 from schematic_txt.layout.placement import PartModel
 from schematic_txt.layout.router import RNet, Router, RTerminal
-from schematic_txt.layout.shapes import GRID, VEC, Shape
-from schematic_txt.models import Schematic
+from schematic_txt.layout.shapes import GRID, VEC, Shape, with_tags
+from schematic_txt.models import Point, Schematic, WireJunction
 from schematic_txt.parser import parse_schematic
 from schematic_txt.svg import render_svg
 
@@ -27,13 +28,14 @@ Span = tuple[float, list[Pos], list[Pos]]
 DIR_INDEX = {(1, 0): 0, (0, 1): 1, (-1, 0): 2, (0, -1): 3}
 
 # Placement policy only: coordinates, routes, and clearances are computed.
+OLED_GROUP = ("OLED", "C2", "C1")
 COMPACT_GROUPS = (
     ("R9", "D9"),
     ("R5", "SW1"),
     ("R6", "SW2"),
     ("R7", "SW3"),
     ("R8", "SW4"),
-    ("OLED", "C1", "C2"),
+    OLED_GROUP,
 )
 LABELED_NETS = frozenset({"I2C_SDA", "I2C_SCL"})
 GAP = 2
@@ -119,7 +121,9 @@ def move_group(placed: _Placed, group: tuple[str, ...], nets: list[PlacementNet]
 
     xs = axis_moves(0, spans, blocked)
     ys = axis_moves(1, spans, blocked)
-    best = 0.0
+    # A newly assembled group may need to move even if the span increases.
+    overlaps = any(x0 < 0 < x1 and y0 < 0 < y1 for x0, y0, x1, y1 in blocked)
+    best = math.inf if overlaps else 0.0
     shift = (0, 0)
     for x_cost, dx in xs:
         if x_cost + ys[0][0] >= best - 1e-9:
@@ -140,11 +144,74 @@ def move_group(placed: _Placed, group: tuple[str, ...], nets: list[PlacementNet]
     return True
 
 
-def compact(placed: _Placed, nl: Netlist, group_names: tuple[tuple[str, ...], ...]) -> None:
+def place_oled(schematic: Schematic, nl: Netlist, placed: _Placed) -> bool:
+    if not all(c in placed.pos for c in OLED_GROUP):
+        return False
+    oled, *caps = OLED_GROUP
+    if any(schematic.components[c].kind != "capacitor" for c in caps):
+        return False
+    rails = []
+    for pin, leg in (("VCC", "1"), ("GND", "2")):
+        terms = [(oled, pin)] + [(c, leg) for c in caps]
+        name = nl.symbol_pins.get((oled, pin))
+        if not name or any(nl.symbol_pins.get(t) != name for t in terms):
+            return False
+        rails.append((name, terms))
+
+    shape = placed.shape[oled]
+    vcc, gnd = shape.pins["VCC"], shape.pins["GND"]
+    dx, _ = VEC[vcc.side]
+    if not dx or gnd.side != vcc.side or gnd.ty <= vcc.ty:
+        return False
+
+    # Only these terminals share wires. Other users of each rail keep their tags.
+    for name, terms in rails:
+        info = NetInfo(name, len(nl.nets), terms, rail=True, factor=1.0, parts=OLED_GROUP)
+        nl.nets.append(info)
+        nl.by_name[name] = info
+        for term in terms:
+            del nl.symbol_pins[term]
+            nl.pin_net[term] = info.index
+            nl.part_nets[term[0]].append(info.index)
+
+    x, y = placed.pos[oled]
+    edge = x + vcc.tx
+    for c in caps:
+        cap = PartModel(schematic.components[c]).shape(1)
+        placed.shape[c] = cap
+        placed.var[c] = 1
+        left, _, right, _ = cap.footprint
+        cx = edge + dx * GAP - (left if dx > 0 else right)
+        placed.pos[c] = (cx, y + vcc.ty + 1)
+        edge = cx + (right if dx > 0 else left)
+
+    # Leave one outward routing step above and below the capacitor symbol.
+    row = vcc.ty + placed.shape[caps[0]].h + 2
+    pins = dict(shape.pins, GND=replace(gnd, ty=row, ly=row))
+    tags = {pid: tag for pid, tag in shape.tags.items() if pid not in ("VCC", "GND")}
+    placed.shape[oled] = replace(shape, h=max(shape.h, row + 1), pins=pins, tags=tags)
+
+    # Reserve the tags beyond the last tap, leaving the tap itself routable.
+    last = caps[-1]
+    cap = placed.shape[last]
+    anchors = {
+        leg: replace(p, tx=p.tx + dx, ty=p.ty + VEC[p.side][1], side=vcc.side)
+        for leg, p in cap.pins.items()
+    }
+    names = {terms[-1][1]: name for name, terms in rails}
+    tagged = with_tags(replace(cap, pins=anchors), schematic.components[last], names)
+    placed.shape[last] = replace(cap, tags=tagged.tags)
+    return True
+
+
+def compact(
+    placed: _Placed, nl: Netlist, group_names: tuple[tuple[str, ...], ...], rigid: tuple[str, ...] = ()
+) -> None:
     groups = [tuple(c for c in group if c in placed.pos) for group in group_names]
     groups = [group for group in groups if group]
     nets = placement_nets(nl, groups)
-    moves = [(c,) for group in groups for c in group] + [group for group in groups if len(group) > 1]
+    moves: list[tuple[str, ...]] = [(c,) for group in groups if group != rigid for c in group]
+    moves.extend(group for group in groups if len(group) > 1)
     for _ in range(150):
         changed = False
         for group in moves:
@@ -302,6 +369,13 @@ def validate(schematic: Schematic, placed: _Placed) -> None:
 
 def emit(schematic: Schematic, nl: Netlist, placed: _Placed, router: Router, cfg: LayoutConfig) -> None:
     _emit(schematic, nl, placed, router)
+    tagged_rails = set()
+    for tag in schematic.net_tags:
+        if (tag.component_id, tag.pin_id) in nl.pin_net:
+            # The stub continues the rail at the tap, not at the capacitor pin.
+            tag.terminal = Point(tag.terminal.x, tag.stub_end.y)
+            schematic.junctions.append(WireJunction(tag.terminal, net_name=tag.net_name))
+            tagged_rails.add(tag.net_name)
     if not cfg.net_labels:
         return
     saved = {
@@ -315,6 +389,7 @@ def emit(schematic: Schematic, nl: Netlist, placed: _Placed, router: Router, cfg
         component.width = (x1 - x0) * GRID
         component.height = (y1 - y0) * GRID
     place_net_labels(schematic)
+    schematic.labels = [label for label in schematic.labels if label.net_name not in tagged_rails]
     for component_id, component in schematic.components.items():
         component.x, component.y, component.width, component.height = saved[component_id]
 
@@ -350,7 +425,8 @@ def main() -> None:
     nl = build_netlist(schematic, cfg.weights, symbols=power_tags | LABELED_NETS)
     placement_nl = build_netlist(schematic, cfg.weights, symbols=power_tags)
     placed = recover_placement(schematic, nl)
-    compact(placed, placement_nl, COMPACT_GROUPS)
+    rigid = OLED_GROUP if place_oled(schematic, nl, placed) else ()
+    compact(placed, placement_nl, COMPACT_GROUPS, rigid=rigid)
     print("placement compacted", flush=True)
     router = route_with_room(schematic, nl, placed, cfg)
     emit(schematic, nl, placed, router, cfg)
