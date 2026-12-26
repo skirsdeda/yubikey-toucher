@@ -48,11 +48,13 @@ OLED: DFRobot DFR0648 128x32 I2C
   right: VCC, GND
 
 WATT: DFRobot SEN0291 INA219 wattmeter
-  pins: VCC, GND, SCL, SDA, IN+, IN-
+  left: VCC, GND, IN+
+  right: SCL, SDA, IN-
 
-# Place both capacitors close to the OLED power pins.
+# Place C1 and C2 close to the OLED power pins and C3 close to GPIO34.
 C1: capacitor 470uF
 C2: capacitor 100nF
+C3: capacitor 1nF
 
 Q1: PhototransistorIcon
 R1: resistor 22k
@@ -80,6 +82,7 @@ R8: resistor 10k
   rotatable: false
   pins: 1, 2
 R9: resistor 2.2k
+R10: resistor 15ohm
 D9: led red limit
 SW1:
   kind: switch
@@ -102,10 +105,11 @@ M2: GripMotorIcon
 
 MCU.5V -> WATT.IN+ : 5V
 WATT.IN- -> DRIVER.VM : MOTOR_5V
-MCU.3V3 -> DRIVER.VCC, Q1.C, OLED.VCC, WATT.VCC, C1.1, C2.1, R5.1, R6.1, R7.1, R8.1 : 3V3
-MCU.GND -> DRIVER.GND, D9.K, OLED.GND, WATT.GND, C1.2, C2.2, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
+MCU.3V3 -> DRIVER.VCC, Q1.C, WATT.VCC, R10.2, R5.1, R6.1, R7.1, R8.1 : 3V3
+R10.1 -> OLED.VCC, C1.1, C2.1 : OLED_3V3
+MCU.GND -> DRIVER.GND, D9.K, OLED.GND, WATT.GND, C1.2, C2.2, C3.2, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
 
-MCU.GPIO34 -> Q1.E, R1.1, R2.1, R3.1, R4.1 : PHOTO_ADC
+MCU.GPIO34 -> Q1.E, R1.1, R2.1, R3.1, R4.1, C3.1 : PHOTO_ADC
 MCU.GPIO32 -> R1.2 : RANGE_22K
 MCU.GPIO33 -> R2.2 : RANGE_47K
 MCU.GPIO18 -> R3.2 : RANGE_100K
