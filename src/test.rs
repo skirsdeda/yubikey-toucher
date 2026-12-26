@@ -1,6 +1,7 @@
 use core::fmt::{Debug, Write};
 
 use embassy_time::{Duration, Instant, Ticker};
+use embedded_hal::i2c::I2c;
 use heapless::String;
 use log::info;
 
@@ -8,8 +9,8 @@ use crate::{
     buttons::{Buttons, POLL_INTERVAL_MS},
     config,
     display::OledDisplay,
-    menu::draw_screen,
-    motor::{MotorArm, TouchSequence},
+    menu::{MotorStatus, draw_motor_status, draw_screen},
+    motor::{MotorArm, MotorSafety, TouchSequence},
     settings::Timings,
 };
 
@@ -22,16 +23,20 @@ enum State {
     Running,
     Pause { started: Instant },
     Complete,
+    Safety { started: Instant },
 }
 
-pub async fn run_test<D>(
+pub async fn run_test<D, I2C>(
     display: &mut D,
     arm: &mut MotorArm<'_>,
     buttons: &mut Buttons<'_>,
+    safety: &mut MotorSafety<I2C>,
     timings: Timings,
 ) where
     D: OledDisplay,
     D::Error: Debug,
+    I2C: I2c,
+    I2C::Error: Debug,
 {
     info!("Entering Test with persisted timings: {:?}", timings);
     arm.stop();
@@ -53,6 +58,12 @@ pub async fn run_test<D>(
             arm.stop();
             info!("Leaving Test; motors stopped");
             return;
+        }
+        if !matches!(state, State::Safety { .. }) && safety.check(arm) {
+            sequence = None;
+            state = State::Safety { started: now };
+            display_dirty = true;
+            info!("Aborting Test due to overcurrent");
         }
 
         match state {
@@ -96,7 +107,7 @@ pub async fn run_test<D>(
                     display_dirty = true;
                 }
             }
-            State::Complete => {}
+            State::Complete | State::Safety { .. } => {}
         }
 
         if display_dirty
@@ -109,8 +120,15 @@ pub async fn run_test<D>(
                 repetitions,
                 current_repetition,
                 sequence.as_ref(),
-                now,
                 timings,
+                MotorStatus::new(
+                    safety.current_ma(),
+                    now,
+                    match state {
+                        State::Safety { started } => Some(started),
+                        _ => None,
+                    },
+                ),
             );
             last_display_update = now;
             display_dirty = false;
@@ -124,12 +142,13 @@ fn draw_test_display<D>(
     repetitions: u16,
     current_repetition: u16,
     sequence: Option<&TouchSequence>,
-    now: Instant,
     timings: Timings,
+    motor_status: MotorStatus,
 ) where
     D: OledDisplay,
     D::Error: Debug,
 {
+    let now = motor_status.now;
     let mut status = String::<32>::new();
     let mut detail = String::<32>::new();
     let mut summary = String::<32>::new();
@@ -140,10 +159,10 @@ fn draw_test_display<D>(
     )
     .unwrap();
 
-    let (title, second_line, footer) = match state {
+    let (title, second_line) = match state {
         State::Configure => {
             write!(status, "Repetitions: {}", repetitions).unwrap();
-            ("TEST", status.as_str(), "Enter:start Esc:menu")
+            ("TEST", status.as_str())
         }
         State::Running => {
             write!(status, "TEST {}/{}", current_repetition, repetitions).unwrap();
@@ -156,22 +175,23 @@ fn draw_test_display<D>(
                 )
                 .unwrap();
             }
-            (status.as_str(), detail.as_str(), "Esc/Enter: stop")
+            (status.as_str(), detail.as_str())
         }
         State::Pause { started } => {
             write!(status, "TEST {}/{}", current_repetition, repetitions).unwrap();
             let remaining_ms =
                 INTER_REPETITION_PAUSE_MS.saturating_sub(now.duration_since(started).as_millis());
             write!(detail, "Next in {} ms", remaining_ms).unwrap();
-            (status.as_str(), detail.as_str(), "Esc/Enter: stop")
+            (status.as_str(), detail.as_str())
         }
         State::Complete => {
             write!(status, "Complete: {} reps", repetitions).unwrap();
-            ("TEST", status.as_str(), "Esc/Enter: menu")
+            ("TEST", status.as_str())
         }
+        State::Safety { .. } => ("TEST", "Sequence aborted"),
     };
 
-    draw_screen(display, [title, second_line, summary.as_str(), footer])
-        .expect("Failed to draw Test");
+    draw_screen(display, [title, second_line, summary.as_str(), ""]).expect("Failed to draw Test");
+    draw_motor_status(display, motor_status).expect("Failed to draw Test motor status");
     display.present();
 }

@@ -47,7 +47,7 @@ The drawing preserves the driver's physical pin order. Side A is `VM, VCC, GND, 
 
 The DFRobot DFR0648 is a monochrome 128×32 I²C OLED. Power it from 3.3 V so any on-module I²C pull-ups remain at an ESP32-safe voltage; do not assume the KS5016 I²C header's `V` pin is 3.3 V. Its I²C address is typically `0x3C`, but the implementation should confirm this with a bus scan.
 
-The SEN0291 shares the OLED's I²C bus and is also powered from 3.3 V. Connect MCU 5 V to `IN+` and `IN−` to the driver's `VM`, so motor current reads positive. Set its address DIP switches to `0x45`, or change `config::WATTMETER_I2C_ADDRESS` to match. Firmware uses DFRobot's fixed 1 mA/bit calibration; for safety-critical use, verify the 300 mA trip point against an external meter.
+The SEN0291 shares the OLED's I²C bus and is also powered from 3.3 V. Connect MCU 5 V to `IN+` and `IN−` to the driver's `VM`, so motor current reads positive. Set its address DIP switches to `0x45`, or change `config::WATTMETER_I2C_ADDRESS` to match. Firmware uses DFRobot's fixed 1 mA/bit calibration; for safety-critical use, verify the 330 mA trip point against an external meter.
 
 ### Buttons
 
@@ -78,7 +78,9 @@ If a motor moves opposite to its firmware label, swap its two output leads. The 
 
 Motor starts ramp PWM linearly from 30% to the normal 60% over 150 ms to reduce inrush current. Stopping or changing direction cancels the ramp, and the existing final upward slow-down takes precedence over it.
 
-The wattmeter is checked every 10 ms while motor controls or sequences are active. Five consecutive readings above 300 mA (approximately 50 ms) stop both motors, filtering normal startup spikes while retaining sustained-stall protection. In Home position and Grip, the active command stays inhibited until all direction buttons are released. In Timings, Test, and Operation, it aborts the sequence and opens Safety Mode; Operation also stops all phototransistor and blink processing. Safety Mode ignores Up/Down, displays the maximum sampled current, and returns to the main menu only on Esc or Enter.
+The wattmeter is checked every 10 ms while motor controls or sequences are active. Four consecutive readings above 330 mA (approximately 40 ms) stop both motors, filtering normal startup spikes while retaining sustained-stall protection. Home position, Grip, Test, and Operation show a live 0-400 mA bar on the fourth display row.
+
+In Home position and Grip, the active command stays inhibited until all direction buttons are released. The fourth row blinks the stall current until a motor is started again. In Test and Operation, a stall aborts the sequence and leaves the view showing the same blinking warning until Esc or Enter exits; Operation also stops all phototransistor and blink processing. Timings retains the full Safety Mode screen, which displays the maximum sampled current and returns to the main menu only on Esc or Enter.
 
 ## Firmware plan
 

@@ -6,10 +6,16 @@
     holding buffers for the duration of a data transfer."
 )]
 
-use core::fmt::{Debug, Write};
+use core::{
+    cell::RefCell,
+    fmt::{Debug, Write},
+};
 
+use embassy_embedded_hal::shared_bus::blocking::i2c::I2cDevice;
 use embassy_executor::Spawner;
+use embassy_sync::blocking_mutex::{Mutex, raw::NoopRawMutex};
 use embassy_time::{Duration, Instant, Ticker};
+use embedded_hal::i2c::I2c as EmbeddedI2c;
 use esp_backtrace as _;
 use esp_bootloader_esp_idf::partitions::PARTITION_TABLE_MAX_LEN;
 use esp_hal::{
@@ -42,17 +48,19 @@ mod sensor;
 mod settings;
 mod test;
 mod timings;
+mod wattmeter;
 
 use buttons::{Buttons, POLL_INTERVAL_MS};
 use detector::{BlinkDetector, MAX_BLINK_INTERVAL_MS, MIN_BLINK_INTERVAL_MS};
 use display::OledDisplay;
-use menu::{MenuItem, draw_menu, draw_screen};
-use motor::{MotorArm, TouchSequence};
+use menu::{MenuItem, MotorStatus, draw_menu, draw_motor_status, draw_safety_mode, draw_screen};
+use motor::{MotorArm, MotorSafety, TouchSequence};
 use range::SignalRanger;
 use sensor::run_sensor;
 use settings::{SettingsStorage, Timings};
 use test::run_test;
 use timings::{TimingAction, record_timings};
+use wattmeter::Wattmeter;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -97,7 +105,15 @@ pub mod config {
     // Motor & TB6612FNG PWM (60% of 5V rail ~= 3V effective for 3VDC motor)
     pub const MOTOR_PWM_FREQ_KHZ: u32 = 20;
     pub const MOTOR_PWM_DUTY_PERCENT: u8 = 60;
+    pub const MOTOR_SOFT_START_INITIAL_DUTY_PERCENT: u8 = 30;
+    pub const MOTOR_SOFT_START_DURATION_MS: u64 = 150;
+    pub const MOTOR_CURRENT_LIMIT_MA: i16 = 330;
+    pub const MOTOR_STALL_DETECTION_SAMPLES: u8 = 4;
+    pub const WATTMETER_I2C_ADDRESS: u8 = 0x45;
     pub const ARM_UP_SLOW_SPEED_PERCENT: u8 = 50;
+    pub const MOTOR_CURRENT_BAR_MAX_MA: i16 = 400;
+    pub const SAFETY_BLINK_INTERVAL_MS: u64 = 500;
+    pub const JOG_DISPLAY_INTERVAL_MS: u64 = 100;
     pub const OPERATION_DISPLAY_INTERVAL_MS: u64 = 100;
     pub const TEST_DISPLAY_INTERVAL_MS: u64 = 100;
     pub const SENSOR_DISPLAY_INTERVAL_MS: u64 = 100;
@@ -178,10 +194,21 @@ async fn main(_spawner: Spawner) -> ! {
     .expect("Failed to initialize I2C")
     .with_sda(peripherals.GPIO21)
     .with_scl(peripherals.GPIO22);
-    let interface = I2CDisplayInterface::new(i2c);
+    let i2c_bus = Mutex::<NoopRawMutex, _>::new(RefCell::new(i2c));
+    let interface = I2CDisplayInterface::new(I2cDevice::new(&i2c_bus));
     let mut display = Ssd1306::new(interface, DisplaySize128x32, DisplayRotation::Rotate0)
         .into_buffered_graphics_mode();
     display.init().expect("Failed to initialize OLED");
+
+    let wattmeter = Wattmeter::new(I2cDevice::new(&i2c_bus), config::WATTMETER_I2C_ADDRESS)
+        .expect("Failed to initialize SEN0291 wattmeter");
+    let mut safety = MotorSafety::new(wattmeter);
+    info!(
+        "SEN0291 current limit: {} mA for {} samples at I2C address {:#04X}",
+        config::MOTOR_CURRENT_LIMIT_MA,
+        config::MOTOR_STALL_DETECTION_SAMPLES,
+        config::WATTMETER_I2C_ADDRESS
+    );
 
     let input_config = InputConfig::default();
     let mut buttons = Buttons::new(
@@ -210,9 +237,11 @@ async fn main(_spawner: Spawner) -> ! {
         config::BLINK_EDGE_DELTA_TOLERANCE_PERCENT
     );
     info!(
-        "Motor config: {} kHz @ {}% duty",
+        "Motor config: {} kHz @ {}% duty, soft start {}% over {} ms",
         config::MOTOR_PWM_FREQ_KHZ,
-        config::MOTOR_PWM_DUTY_PERCENT
+        config::MOTOR_PWM_DUTY_PERCENT,
+        config::MOTOR_SOFT_START_INITIAL_DUTY_PERCENT,
+        config::MOTOR_SOFT_START_DURATION_MS
     );
 
     let mut flash = FlashStorage::new(peripherals.FLASH);
@@ -257,10 +286,14 @@ async fn main(_spawner: Spawner) -> ! {
             .expect("Failed to draw view");
         display.flush().expect("Failed to update OLED");
 
+        let mut safety_tripped = false;
+
         if selected == MenuItem::HomePosition {
             jog_loop(
+                &mut display,
                 &mut arm,
                 &mut buttons,
+                &mut safety,
                 "Home position",
                 MotorArm::raise_arm,
                 MotorArm::lower_arm,
@@ -269,8 +302,10 @@ async fn main(_spawner: Spawner) -> ! {
             selected = MenuItem::Grip;
         } else if selected == MenuItem::Grip {
             jog_loop(
+                &mut display,
                 &mut arm,
                 &mut buttons,
+                &mut safety,
                 "Grip",
                 MotorArm::grip,
                 MotorArm::release_grip,
@@ -278,8 +313,12 @@ async fn main(_spawner: Spawner) -> ! {
             .await;
             selected = MenuItem::Timings;
         } else if selected == MenuItem::Timings {
-            match record_timings(&mut display, &mut arm, &mut buttons).await {
+            match record_timings(&mut display, &mut arm, &mut buttons, &mut safety).await {
                 TimingAction::Discard => selected = MenuItem::Timings,
+                TimingAction::Safety => {
+                    selected = MenuItem::Timings;
+                    safety_tripped = true;
+                }
                 TimingAction::Save(timings) if !timings.is_valid() => {
                     let (message, hint) = if timings.up_ms <= timings.down_ms {
                         ("Up must exceed Down", "Record a longer Up")
@@ -330,6 +369,7 @@ async fn main(_spawner: Spawner) -> ! {
                 &mut display,
                 &mut arm,
                 &mut buttons,
+                &mut safety,
                 saved_timings.expect("Test requires valid timings"),
             )
             .await;
@@ -345,6 +385,7 @@ async fn main(_spawner: Spawner) -> ! {
                 },
                 &mut arm,
                 &mut buttons,
+                &mut safety,
                 saved_timings.expect("Operation requires valid timings"),
             )
             .await;
@@ -364,7 +405,22 @@ async fn main(_spawner: Spawner) -> ! {
             buttons.wait_for_exit().await;
             selected = selected.next();
         }
+
+        if safety_tripped {
+            show_safety_mode(&mut display, &mut buttons, safety.max_current_ma()).await;
+            safety.reset();
+        }
     }
+}
+
+async fn show_safety_mode<D>(display: &mut D, buttons: &mut Buttons<'_>, max_current_ma: i16)
+where
+    D: OledDisplay,
+    D::Error: Debug,
+{
+    draw_safety_mode(display, max_current_ma).expect("Failed to draw Safety Mode");
+    display.present();
+    buttons.wait_for_exit().await;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -374,16 +430,27 @@ enum JogAction {
     Reverse,
 }
 
-async fn jog_loop<'d>(
+async fn jog_loop<'d, D, I2C>(
+    display: &mut D,
     arm: &mut MotorArm<'d>,
     buttons: &mut Buttons<'_>,
+    safety: &mut MotorSafety<I2C>,
     view: &'static str,
     forward: fn(&mut MotorArm<'d>),
     reverse: fn(&mut MotorArm<'d>),
-) {
+) where
+    D: OledDisplay,
+    D::Error: Debug,
+    I2C: EmbeddedI2c,
+    I2C::Error: Debug,
+{
     info!("Entering {}", view);
     let mut ticker = Ticker::every(Duration::from_millis(POLL_INTERVAL_MS));
     let mut action = JogAction::Stopped;
+    let mut awaiting_release = false;
+    let mut stalled_at = None;
+    let mut last_display_update = Instant::now();
+    let mut display_dirty = true;
     arm.stop();
 
     loop {
@@ -395,22 +462,57 @@ async fn jog_loop<'d>(
             info!("Leaving {}; motors stopped", view);
             return;
         }
+        let now = Instant::now();
 
-        let next_action = match (buttons.is_up_pressed(), buttons.is_down_pressed()) {
-            (true, false) => JogAction::Forward,
-            (false, true) => JogAction::Reverse,
-            _ => JogAction::Stopped,
-        };
-        if next_action == action {
-            continue;
+        if awaiting_release {
+            if !buttons.is_up_pressed() && !buttons.is_down_pressed() {
+                awaiting_release = false;
+            }
+        } else {
+            let tripped = stalled_at.is_none() && safety.check(arm);
+            if tripped {
+                action = JogAction::Stopped;
+                awaiting_release = buttons.is_up_pressed() || buttons.is_down_pressed();
+                stalled_at = Some(now);
+                display_dirty = true;
+            } else {
+                if stalled_at.is_none() {
+                    arm.update();
+                }
+
+                let next_action = match (buttons.is_up_pressed(), buttons.is_down_pressed()) {
+                    (true, false) => JogAction::Forward,
+                    (false, true) => JogAction::Reverse,
+                    _ => JogAction::Stopped,
+                };
+                if next_action != action {
+                    if next_action != JogAction::Stopped {
+                        stalled_at = None;
+                    }
+                    match next_action {
+                        JogAction::Stopped => arm.stop(),
+                        JogAction::Forward => forward(arm),
+                        JogAction::Reverse => reverse(arm),
+                    }
+                    action = next_action;
+                    display_dirty = true;
+                }
+            }
         }
 
-        match next_action {
-            JogAction::Stopped => arm.stop(),
-            JogAction::Forward => forward(arm),
-            JogAction::Reverse => reverse(arm),
+        if display_dirty
+            || now.duration_since(last_display_update)
+                >= Duration::from_millis(config::JOG_DISPLAY_INTERVAL_MS)
+        {
+            draw_motor_status(
+                display,
+                MotorStatus::new(safety.current_ma(), now, stalled_at),
+            )
+            .expect("Failed to draw motor status");
+            display.present();
+            last_display_update = now;
+            display_dirty = false;
         }
-        action = next_action;
     }
 }
 
@@ -421,15 +523,18 @@ struct OperationSensor<'a, 'd> {
     limit_led: &'a mut Output<'d>,
 }
 
-async fn operation_loop<'d, D>(
+async fn operation_loop<'d, D, I2C>(
     display: &mut D,
     sensor: OperationSensor<'_, 'd>,
     arm: &mut MotorArm<'_>,
     buttons: &mut Buttons<'_>,
+    safety: &mut MotorSafety<I2C>,
     timings: Timings,
 ) where
     D: OledDisplay,
     D::Error: Debug,
+    I2C: EmbeddedI2c,
+    I2C::Error: Debug,
 {
     info!("Entering Operation with persisted timings: {:?}", timings);
     arm.stop();
@@ -439,6 +544,8 @@ async fn operation_loop<'d, D>(
     let mut last_display_update = Instant::now();
     let mut sequence: Option<TouchSequence> = None;
     let mut touch_count = 0_u32;
+    let mut stalled_at = None;
+    let mut mv = 0;
 
     loop {
         ticker.next().await;
@@ -451,52 +558,62 @@ async fn operation_loop<'d, D>(
         }
 
         let now = Instant::now();
-        if let Some(active) = sequence.as_mut()
-            && active.update(arm, now)
-        {
+        if stalled_at.is_none() && safety.check(arm) {
             sequence = None;
-            detector.reset();
-            sensor.ranger.reset_average();
-            last_status_log = now;
-        }
-
-        let raw = match nb::block!(sensor.adc1.read_oneshot(sensor.photo_pin)) {
-            Ok(val) => val,
-            Err(err) => {
-                warn!("ADC read error: {:?}", err);
-                continue;
-            }
-        };
-
-        let mv = raw_to_mv(raw);
-        if !(config::SIGNAL_LOW_THRESHOLD_MV..=config::SIGNAL_HIGH_THRESHOLD_MV).contains(&mv) {
-            sensor.limit_led.set_high();
-        } else {
+            stalled_at = Some(now);
             sensor.limit_led.set_low();
+            info!("Aborting Operation due to overcurrent; sensor processing stopped");
         }
 
-        if now.duration_since(last_status_log) >= Duration::from_millis(config::ADC_LOG_INTERVAL_MS)
-        {
-            debug!(
-                "Phototransistor: raw={}, {} mV, range={}",
-                raw,
-                mv,
-                sensor.ranger.current_label()
-            );
-            last_status_log = now;
-        }
+        if stalled_at.is_none() {
+            if let Some(active) = sequence.as_mut()
+                && active.update(arm, now)
+            {
+                sequence = None;
+                detector.reset();
+                sensor.ranger.reset_average();
+                last_status_log = now;
+            }
 
-        let range_changed = sensor.ranger.update(mv);
-        if range_changed {
-            detector.reset();
-        }
+            let raw = match nb::block!(sensor.adc1.read_oneshot(sensor.photo_pin)) {
+                Ok(val) => val,
+                Err(err) => {
+                    warn!("ADC read error: {:?}", err);
+                    continue;
+                }
+            };
 
-        if sequence.is_none()
-            && !range_changed
-            && detector.update(now.as_millis(), mv).blink_detected
-        {
-            touch_count = touch_count.saturating_add(1);
-            sequence = Some(TouchSequence::start(arm, timings, now));
+            mv = raw_to_mv(raw);
+            if !(config::SIGNAL_LOW_THRESHOLD_MV..=config::SIGNAL_HIGH_THRESHOLD_MV).contains(&mv) {
+                sensor.limit_led.set_high();
+            } else {
+                sensor.limit_led.set_low();
+            }
+
+            if now.duration_since(last_status_log)
+                >= Duration::from_millis(config::ADC_LOG_INTERVAL_MS)
+            {
+                debug!(
+                    "Phototransistor: raw={}, {} mV, range={}",
+                    raw,
+                    mv,
+                    sensor.ranger.current_label()
+                );
+                last_status_log = now;
+            }
+
+            let range_changed = sensor.ranger.update(mv);
+            if range_changed {
+                detector.reset();
+            }
+
+            if sequence.is_none()
+                && !range_changed
+                && detector.update(now.as_millis(), mv).blink_detected
+            {
+                touch_count = touch_count.saturating_add(1);
+                sequence = Some(TouchSequence::start(arm, timings, now));
+            }
         }
 
         if now.duration_since(last_display_update)
@@ -505,11 +622,11 @@ async fn operation_loop<'d, D>(
             draw_operation_display(
                 display,
                 sequence.as_ref(),
-                now,
                 timings,
                 touch_count,
                 mv,
                 sensor.ranger.current_label(),
+                MotorStatus::new(safety.current_ma(), now, stalled_at),
             );
             last_display_update = now;
         }
@@ -519,20 +636,31 @@ async fn operation_loop<'d, D>(
 fn draw_operation_display<D>(
     display: &mut D,
     sequence: Option<&TouchSequence>,
-    now: Instant,
     timings: Timings,
     touch_count: u32,
     mv: i32,
     range_label: &str,
+    motor_status: MotorStatus,
 ) where
     D: OledDisplay,
     D::Error: Debug,
 {
+    let now = motor_status.now;
+    let stalled_at = motor_status.stalled_at;
     let mut title = String::<32>::new();
     let mut detail = String::<32>::new();
     let mut summary = String::<32>::new();
 
-    if let Some(sequence) = sequence {
+    let (title, second_line, third_line) = if stalled_at.is_some() {
+        write!(title, "OPERATION #{}", touch_count).unwrap();
+        write!(
+            summary,
+            "D{} P{} U{} ms",
+            timings.down_ms, timings.touch_ms, timings.up_ms
+        )
+        .unwrap();
+        (title.as_str(), "Sequence aborted", summary.as_str())
+    } else if let Some(sequence) = sequence {
         write!(title, "OP #{} {}", touch_count, sequence.phase().label()).unwrap();
         write!(detail, "{} ms remaining", sequence.remaining_ms(now)).unwrap();
         write!(
@@ -541,16 +669,7 @@ fn draw_operation_display<D>(
             timings.down_ms, timings.touch_ms, timings.up_ms
         )
         .unwrap();
-        draw_screen(
-            display,
-            [
-                title.as_str(),
-                detail.as_str(),
-                summary.as_str(),
-                "Esc/Enter: stop",
-            ],
-        )
-        .expect("Failed to draw Operation");
+        (title.as_str(), detail.as_str(), summary.as_str())
     } else {
         let status = if mv < config::SIGNAL_LOW_THRESHOLD_MV {
             "LOW"
@@ -561,16 +680,10 @@ fn draw_operation_display<D>(
         };
         write!(title, "OPERATION #{}", touch_count).unwrap();
         write!(detail, "{}mV {} {}", mv, range_label, status).unwrap();
-        draw_screen(
-            display,
-            [
-                title.as_str(),
-                "Watching; grip manual",
-                detail.as_str(),
-                "Esc/Enter: menu",
-            ],
-        )
-        .expect("Failed to draw Operation");
-    }
+        (title.as_str(), "Watching; grip manual", detail.as_str())
+    };
+
+    draw_screen(display, [title, second_line, third_line, ""]).expect("Failed to draw Operation");
+    draw_motor_status(display, motor_status).expect("Failed to draw Operation motor status");
     display.present();
 }

@@ -1,3 +1,6 @@
+use core::fmt::Write;
+
+use embassy_time::Instant;
 use embedded_graphics::{
     mono_font::{MonoTextStyle, ascii::FONT_5X8},
     pixelcolor::BinaryColor,
@@ -5,7 +8,10 @@ use embedded_graphics::{
     primitives::{PrimitiveStyle, Rectangle},
     text::{Baseline, Text},
 };
+use heapless::String;
 use strum::{EnumCount, EnumIter, EnumProperty, IntoEnumIterator};
+
+use crate::config;
 
 const ROWS: usize = 4;
 const ROW_HEIGHT: u32 = 8;
@@ -157,9 +163,9 @@ where
 {
     display.clear(BinaryColor::Off)?;
     draw_line(display, 0, "HOME POSITION", false)?;
-    draw_line(display, 1, "Hold Up: raise", false)?;
-    draw_line(display, 2, "Hold Down: lower", false)?;
-    draw_line(display, 3, "Esc/Enter: menu", false)?;
+    draw_line(display, 1, "Up/Down: raise/lower", false)?;
+    draw_line(display, 2, "Esc/Enter: menu", false)?;
+    draw_line(display, 3, "", false)?;
     Ok(())
 }
 
@@ -169,9 +175,9 @@ where
 {
     display.clear(BinaryColor::Off)?;
     draw_line(display, 0, "GRIP", false)?;
-    draw_line(display, 1, "Hold Up: grip", false)?;
-    draw_line(display, 2, "Hold Down: release", false)?;
-    draw_line(display, 3, "Esc/Enter: menu", false)?;
+    draw_line(display, 1, "Up/Down: grip/release", false)?;
+    draw_line(display, 2, "Esc/Enter: menu", false)?;
+    draw_line(display, 3, "", false)?;
     Ok(())
 }
 
@@ -185,6 +191,89 @@ where
     draw_line(display, 2, "Saved timings", false)?;
     draw_line(display, 3, "Esc/Enter: menu", false)?;
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub struct MotorStatus {
+    pub current_ma: i16,
+    pub now: Instant,
+    pub stalled_at: Option<Instant>,
+}
+
+impl MotorStatus {
+    pub fn new(current_ma: i16, now: Instant, stalled_at: Option<Instant>) -> Self {
+        Self {
+            current_ma,
+            now,
+            stalled_at,
+        }
+    }
+}
+
+pub fn draw_motor_status<D>(display: &mut D, status: MotorStatus) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    let MotorStatus {
+        current_ma,
+        now,
+        stalled_at,
+    } = status;
+    if let Some(started) = stalled_at {
+        let blink_on = (now.duration_since(started).as_millis() / config::SAFETY_BLINK_INTERVAL_MS)
+            .is_multiple_of(2);
+        if blink_on {
+            let mut status = String::<32>::new();
+            write!(status, ">>SAFETY<< [{} mA]", current_ma).unwrap();
+            draw_line(display, ROWS - 1, status.as_str(), false)?;
+        } else {
+            draw_line(display, ROWS - 1, "", false)?;
+        }
+        return Ok(());
+    }
+
+    draw_line(display, ROWS - 1, "", false)?;
+    let y = (ROWS - 1) as i32 * ROW_HEIGHT as i32;
+    const BAR_WIDTH: u32 = 80;
+    Rectangle::new(Point::new(0, y), Size::new(BAR_WIDTH, ROW_HEIGHT))
+        .into_styled(PrimitiveStyle::with_stroke(BinaryColor::On, 1))
+        .draw(display)?;
+
+    let clamped = current_ma.clamp(0, config::MOTOR_CURRENT_BAR_MAX_MA) as u32;
+    let fill_width = (BAR_WIDTH - 2) * clamped / config::MOTOR_CURRENT_BAR_MAX_MA as u32;
+    if fill_width > 0 {
+        Rectangle::new(Point::new(1, y + 1), Size::new(fill_width, ROW_HEIGHT - 2))
+            .into_styled(PrimitiveStyle::with_fill(BinaryColor::On))
+            .draw(display)?;
+    }
+
+    let mut current = String::<16>::new();
+    write!(current, "{}mA", current_ma).unwrap();
+    Text::with_baseline(
+        current.as_str(),
+        Point::new(BAR_WIDTH as i32 + 4, y),
+        MonoTextStyle::new(&FONT_5X8, BinaryColor::On),
+        Baseline::Top,
+    )
+    .draw(display)?;
+    Ok(())
+}
+
+pub fn draw_safety_mode<D>(display: &mut D, max_current_ma: i16) -> Result<(), D::Error>
+where
+    D: DrawTarget<Color = BinaryColor>,
+{
+    let mut current = String::<32>::new();
+    write!(current, "Max current: {} mA", max_current_ma).unwrap();
+    draw_screen(
+        display,
+        [
+            ">>SAFETY MODE<<",
+            current.as_str(),
+            "",
+            "Esc/Enter: main menu",
+        ],
+    )
 }
 
 pub fn draw_screen<D>(display: &mut D, lines: [&str; ROWS]) -> Result<(), D::Error>

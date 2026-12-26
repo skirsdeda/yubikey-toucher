@@ -1,6 +1,7 @@
 use core::fmt::{Debug, Write};
 
 use embassy_time::{Duration, Instant, Ticker};
+use embedded_hal::i2c::I2c;
 use heapless::String;
 use log::info;
 
@@ -8,7 +9,7 @@ use crate::{
     buttons::{Buttons, POLL_INTERVAL_MS},
     display::OledDisplay,
     menu::draw_screen,
-    motor::MotorArm,
+    motor::{MotorArm, MotorSafety},
     settings::Timings,
 };
 
@@ -23,16 +24,20 @@ enum Phase {
 pub enum TimingAction {
     Save(Timings),
     Discard,
+    Safety,
 }
 
-pub async fn record_timings<D>(
+pub async fn record_timings<D, I2C>(
     display: &mut D,
     arm: &mut MotorArm<'_>,
     buttons: &mut Buttons<'_>,
+    safety: &mut MotorSafety<I2C>,
 ) -> TimingAction
 where
     D: OledDisplay,
     D::Error: Debug,
+    I2C: I2c,
+    I2C::Error: Debug,
 {
     info!("Entering Timings");
     arm.stop();
@@ -62,6 +67,12 @@ where
         ticker.next().await;
         let events = buttons.update();
         let now = Instant::now();
+
+        if safety.check(arm) {
+            info!("Aborting timing measurement due to overcurrent");
+            return TimingAction::Safety;
+        }
+        arm.update();
 
         if matches!(phase, Phase::Complete) {
             if events.enter {
