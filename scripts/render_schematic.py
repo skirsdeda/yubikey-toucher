@@ -33,9 +33,8 @@ COMPACT_GROUPS = (
     ("R6", "SW2"),
     ("R7", "SW3"),
     ("R8", "SW4"),
-    ("R10",),
     ("WATT",),
-    ("OLED", "C2", "C1"),
+    ("OLED", "C2", "C1", "R10"),
 )
 LABELED_NETS = frozenset({"I2C_SDA", "I2C_SCL"})
 GAP = 2

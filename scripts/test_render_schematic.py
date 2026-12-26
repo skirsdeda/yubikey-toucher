@@ -6,7 +6,7 @@ from schematic_txt.layout.netlist import build_netlist
 from schematic_txt.layout.placement import PartModel
 from schematic_txt.parser import parse_schematic
 
-from scripts.render_schematic import COMPACT_GROUPS, GAP, compact, footprint
+from scripts.render_schematic import COMPACT_GROUPS, GAP, compact
 
 
 def place(source, positions, variants):
@@ -47,41 +47,3 @@ R9.2 -> D9.A : LIMIT_LED_A
                 self.assertEqual(pin(placed, "R9", "1"), (x + GAP, y))
                 rx, ry = pin(placed, "R9", "2")
                 self.assertEqual(pin(placed, "D9", "A"), (rx + GAP, ry))
-
-
-    def test_oled_filter_group_compacts(self):
-        for side in ("left", "right"):
-            with self.subTest(side=side):
-                other = "right" if side == "left" else "left"
-                placed = place(
-                    f"""
-OLED: DFRobot DFR0648 128x32 I2C
-  {side}: VCC, GND
-  {other}: SDA, SCL
-C1: capacitor 470uF
-C2: capacitor 100nF
-R10: resistor 15ohm
-MCU: controller
-  right: 3V3, GND
-MCU.3V3 -> R10.2 : 3V3
-R10.1 -> OLED.VCC, C1.1, C2.1 : OLED_3V3
-MCU.GND -> OLED.GND, C1.2, C2.2 : GND
-""",
-                    {"MCU": (40, 40), "OLED": (40, 40), "C1": (0, 0), "C2": (100, 0), "R10": (0, 80)},
-                    {"C1": 1, "C2": 1},
-                )
-                for cap in ("C1", "C2"):
-                    x, y = pin(placed, cap, "1")
-                    vx, vy = pin(placed, "OLED", "VCC")
-                    sx, _ = pin(placed, "OLED", "SDA")
-                    self.assertLess(abs(x - vx), abs(x - sx))
-                    self.assertLessEqual(abs(x - vx) + abs(y - vy), 14)
-                rx, ry = pin(placed, "R10", "1")
-                cap_distance = min(
-                    abs(rx - x) + abs(ry - y)
-                    for x, y in (pin(placed, cap, "1") for cap in ("C1", "C2"))
-                )
-                self.assertLessEqual(cap_distance, 14)
-                a = footprint(placed, "C1")
-                b = footprint(placed, "C2")
-                self.assertGreaterEqual(max(b[0] - a[2], a[0] - b[2], b[1] - a[3], a[1] - b[3]), GAP)

@@ -5,7 +5,7 @@
 # Auto-range starts at 1M. Exactly one ladder GPIO is output low; the others are inputs.
 # D9 lights immediately when any ADC sample is outside the 1 V to 2 V window.
 # Buttons are active low. GPIO35, GPIO36 and GPIO39 require external pull-ups.
-# Power the OLED and wattmeter at 3V3 so their I2C pull-ups cannot expose the ESP32 to 5 V.
+# Power the OLED, wattmeter and distance sensor at 3V3 so their I2C pull-ups cannot expose the ESP32 to 5 V.
 # The wattmeter measures the complete TB6612FNG VM supply in the MCU-to-driver direction.
 
 part PhototransistorIcon:
@@ -50,6 +50,11 @@ OLED: DFRobot DFR0648 128x32 I2C
 WATT: DFRobot SEN0291 INA219 wattmeter
   left: VCC, GND, IN+
   right: SCL, SDA, IN-
+
+# Mount DIST on the grip arm facing downward for Home Position detection.
+DIST: Modulino Distance
+  left: SCL, SDA
+  right: VCC, GND
 
 # Place C1 and C2 close to the OLED power pins and C3 close to GPIO34.
 C1: capacitor 470uF
@@ -105,9 +110,9 @@ M2: GripMotorIcon
 
 MCU.5V -> WATT.IN+ : 5V
 WATT.IN- -> DRIVER.VM : MOTOR_5V
-MCU.3V3 -> DRIVER.VCC, Q1.C, WATT.VCC, R10.2, R5.1, R6.1, R7.1, R8.1 : 3V3
+MCU.3V3 -> DRIVER.VCC, Q1.C, WATT.VCC, DIST.VCC, R10.2, R5.1, R6.1, R7.1, R8.1 : 3V3
 R10.1 -> OLED.VCC, C1.1, C2.1 : OLED_3V3
-MCU.GND -> DRIVER.GND, D9.K, OLED.GND, WATT.GND, C1.2, C2.2, C3.2, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
+MCU.GND -> DRIVER.GND, D9.K, OLED.GND, WATT.GND, DIST.GND, C1.2, C2.2, C3.2, M2.GND, SW1.2, SW2.2, SW3.2, SW4.2 : GND
 
 MCU.GPIO34 -> Q1.E, R1.1, R2.1, R3.1, R4.1, C3.1 : PHOTO_ADC
 MCU.GPIO32 -> R1.2 : RANGE_22K
@@ -118,8 +123,8 @@ MCU.GPIO19 -> R4.2 : RANGE_1M
 MCU.GPIO23 -> R9.1 : LIMIT_LED
 R9.2 -> D9.A : LIMIT_LED_A
 
-MCU.GPIO21 -> OLED.SDA, WATT.SDA : I2C_SDA
-MCU.GPIO22 -> OLED.SCL, WATT.SCL : I2C_SCL
+MCU.GPIO21 -> OLED.SDA, WATT.SDA, DIST.SDA : I2C_SDA
+MCU.GPIO22 -> OLED.SCL, WATT.SCL, DIST.SCL : I2C_SCL
 
 MCU.GPIO35 -> R5.2, SW1.1 : BTN_ESC
 MCU.GPIO36 -> R6.2, SW2.1 : BTN_UP
